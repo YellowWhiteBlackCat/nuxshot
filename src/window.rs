@@ -379,7 +379,15 @@ impl Window {
             gtk_widget_add_controller(area, pointer);
             let scroll = gtk_event_controller_scroll_new(1 | 4);
             bind(scroll, c"scroll", wheel as *const ());
-            gtk_widget_add_controller(area, scroll);
+            if role == Role::Progress {
+                // The preview card is a child overlay. Attach the controller
+                // to the full window so wheel input over the card still
+                // reaches the underlying page being captured.
+                gtk_event_controller_set_propagation_phase(scroll, 1);
+                gtk_widget_add_controller(win, scroll);
+            } else {
+                gtk_widget_add_controller(area, scroll);
+            }
             let keys = gtk_event_controller_key_new();
             // GTK_PHASE_CAPTURE keeps shortcuts active when NSH buttons have focus.
             gtk_event_controller_set_propagation_phase(keys, 1);
