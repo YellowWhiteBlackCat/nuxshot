@@ -163,6 +163,10 @@ pub struct Editor {
     pub bounds: Rect,
     pub viewport: Rect,
     pub selection: Option<Rect>,
+    /// Window-like rectangle under the pointer while no selection is active.
+    /// This is derived from the captured desktop so it works on X11, Wayland
+    /// and Windows without asking the compositor for window metadata.
+    pub hover: Option<Rect>,
     pub cursor: Point,
     pub tool: Tool,
     pub ink: usize,
@@ -182,6 +186,7 @@ impl Editor {
             sy: image.h as f64 / height,
             image,
             selection: None,
+            hover: None,
             cursor: pt(-1., -1.),
             tool: Tool::Move,
             ink: crate::preferences::current().ink,
@@ -300,6 +305,16 @@ impl Editor {
     pub fn motion(&mut self, p: Point) {
         self.cursor = self.viewport.constrain(p);
         let p = self.bounds.constrain(p);
+        if self.drag.is_none()
+            && self.selection.is_none()
+            && crate::preferences::current().snap
+            && self.bounds.has(p)
+        {
+            let r = self.snap(p);
+            self.hover = (r.w >= 24. && r.h >= 24.).then_some(r);
+        } else if self.selection.is_some() || self.drag.is_some() {
+            self.hover = None;
+        }
         match &mut self.drag {
             None => (),
             Some(Drag::Select(origin)) => self.selection = Some(Rect::between(*origin, p)),
@@ -380,6 +395,7 @@ impl Editor {
     }
     pub fn reset(&mut self) {
         self.selection = None;
+        self.hover = None;
         self.drag = None;
         self.marks.clear();
         self.redo.clear();

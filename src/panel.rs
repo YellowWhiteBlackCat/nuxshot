@@ -394,7 +394,20 @@ pub fn paint(c: &Canvas, e: &Editor, active: bool) {
             loupe(c, e)
         }
     } else {
-        shade(b);
+        if let Some(r) = e.hover {
+            // Keep the candidate window bright while dimming everything around
+            // it.  A click still follows the normal snap path on release, so
+            // users can move the pointer and inspect the candidate first.
+            shade(rect(0., 0., b.w, r.y));
+            shade(rect(0., r.bottom(), b.w, b.h - r.bottom()));
+            shade(rect(0., r.y, r.x, r.h));
+            shade(rect(r.right(), r.y, b.w - r.right(), r.h));
+            c.color(MINT, 1.);
+            c.rounded(r.inset(-0.7), 0.);
+            c.stroke(1.4);
+        } else {
+            shade(b);
+        }
         if active {
             let y = if e.cursor.y < 85. && e.cursor.y >= 0. {
                 b.h - 52.
