@@ -324,19 +324,37 @@ impl Canvas<'_> {
         };
         unsafe {
             let mut brush = null_mut();
-            let mut family = null_mut();
             let mut font = null_mut();
-            let mut format = null_mut();
-            if GdipCreateFontFamilyFromName(w!("Microsoft YaHei UI"), null_mut(), &mut family) != Ok
-            {
-                GdipGetGenericFontFamilySansSerif(&mut family);
-            }
+            // Font-family and string-format construction is surprisingly
+            // expensive on the first editor frame. Keep the immutable GDI+
+            // objects alive for this process so moving the pointer does not
+            // rebuild them for every toolbar label.
+            static FAMILY: OnceLock<usize> = OnceLock::new();
+            static FORMATS: OnceLock<[usize; 2]> = OnceLock::new();
+            let family = *FAMILY.get_or_init(|| {
+                let mut family = null_mut();
+                if GdipCreateFontFamilyFromName(w!("Microsoft YaHei UI"), null_mut(), &mut family)
+                    != Ok
+                {
+                    GdipGetGenericFontFamilySansSerif(&mut family);
+                }
+                family as usize
+            }) as *mut GpFontFamily;
+            let formats = FORMATS.get_or_init(|| {
+                let mut formats = [0usize; 2];
+                for (index, format) in formats.iter_mut().enumerate() {
+                    let mut value = null_mut();
+                    GdipCreateStringFormat(StringFormatFlagsNoWrap, 0, &mut value);
+                    GdipSetStringFormatLineAlign(value, StringAlignmentCenter);
+                    if index == 1 {
+                        GdipSetStringFormatAlign(value, StringAlignmentCenter);
+                    }
+                    *format = value as usize;
+                }
+                formats
+            });
+            let format = formats[center as usize] as *mut GpStringFormat;
             GdipCreateFont(family, size as f32, 0, UnitPixel, &mut font);
-            GdipCreateStringFormat(StringFormatFlagsNoWrap, 0, &mut format);
-            GdipSetStringFormatLineAlign(format, StringAlignmentCenter);
-            if center {
-                GdipSetStringFormatAlign(format, StringAlignmentCenter);
-            }
             GdipCreateSolidFill(color | 0xff000000, &mut brush);
             GdipDrawString(
                 self.graphics,
@@ -348,9 +366,7 @@ impl Canvas<'_> {
                 brush.cast(),
             );
             GdipDeleteBrush(brush.cast());
-            GdipDeleteStringFormat(format);
             GdipDeleteFont(font);
-            GdipDeleteFontFamily(family);
         }
     }
 }

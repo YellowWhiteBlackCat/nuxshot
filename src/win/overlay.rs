@@ -264,6 +264,30 @@ fn native_window_hover(
     (candidate.w >= 24. && candidate.h >= 24.).then_some(candidate)
 }
 
+fn paint_editor_frame(
+    window: &Popup,
+    buffer: &mut Image,
+    editor: &Editor,
+    loaded: bool,
+    bounds: Rect,
+    fit: f64,
+    scale: f64,
+) {
+    if !loaded {
+        buffer.data.copy_from_slice(editor.image.pixels());
+    }
+    {
+        let canvas = buffer.canvas();
+        if loaded {
+            canvas.block(rect(0., 0., bounds.w, bounds.h), 0., 0x182233, 1.);
+            canvas.image(&editor.image, 0., 0., fit, fit);
+        }
+        canvas.scale(scale, scale);
+        panel::paint(&canvas, editor, true);
+    }
+    window.paint(buffer);
+}
+
 fn type_text(window: &Popup, at: Point, scale: f64, editor: &mut Editor) -> Result<()> {
     unsafe {
         let view_width = (editor.viewport.w * scale) as i32;
@@ -343,6 +367,10 @@ pub fn edit(image: Image, origin: Point, loaded: bool) -> Result<Option<(Action,
         (pointer.y as f64 - origin.y) / scale,
     );
     window.show(true);
+    // Paint the first frame synchronously. WM_PAINT is a low-priority message
+    // and can otherwise wait behind mouse input, leaving the crosshair visible
+    // while the selection border and toolbar are still missing.
+    paint_editor_frame(&window, &mut buffer, &editor, loaded, bounds, fit, scale);
     while let Some(message) = event() {
         let point = pt(
             message.lParam as i16 as f64 / scale,
@@ -350,19 +378,7 @@ pub fn edit(image: Image, origin: Point, loaded: bool) -> Result<Option<(Action,
         );
         let action = match message.message {
             WM_PAINT if message.hwnd == window.0 => {
-                if !loaded {
-                    buffer.data.copy_from_slice(editor.image.pixels());
-                }
-                {
-                    let canvas = buffer.canvas();
-                    if loaded {
-                        canvas.block(rect(0., 0., bounds.w, bounds.h), 0., 0x182233, 1.);
-                        canvas.image(&editor.image, 0., 0., fit, fit);
-                    }
-                    canvas.scale(scale, scale);
-                    panel::paint(&canvas, &editor, true);
-                }
-                window.paint(&buffer);
+                paint_editor_frame(&window, &mut buffer, &editor, loaded, bounds, fit, scale);
                 continue;
             }
             WM_APP | WM_QUIT => break,
@@ -409,16 +425,16 @@ pub fn edit(image: Image, origin: Point, loaded: bool) -> Result<Option<(Action,
                 continue;
             }
         };
-        window.redraw();
         match action.and_then(|action| editor.act(action)) {
             Some(Action::Cancel) => break,
             Some(Action::Type(at)) => {
                 type_text(&window, at, scale, &mut editor)?;
-                window.redraw();
             }
             Some(action) => return Ok(Some((action, editor))),
             None => (),
         }
+        window.redraw();
+        paint_editor_frame(&window, &mut buffer, &editor, loaded, bounds, fit, scale);
     }
     Ok(None)
 }
@@ -670,7 +686,7 @@ fn scroll_frame(
     Ok(frame)
 }
 
-fn forward_wheel(window: HWND, message: &MSG) {
+fn forward_wheel(window: &Popup, message: &MSG) {
     unsafe {
         let mut cursor = POINT::default();
         if GetCursorPos(&mut cursor) == 0 {
@@ -678,10 +694,10 @@ fn forward_wheel(window: HWND, message: &MSG) {
         }
         // The full-screen confirmation surface owns the pointer. Temporarily
         // remove it while forwarding the wheel to the window below, then
-        // restore the fixed desktop frame without activating that window.
-        ShowWindow(window, SW_HIDE);
+        // restore and re-activate the fixed desktop frame.
+        ShowWindow(window.0, SW_HIDE);
         let target = WindowFromPoint(cursor);
-        if !target.is_null() && target != window {
+        if !target.is_null() && target != window.0 {
             let foreground = GetAncestor(target, GA_ROOT);
             if !foreground.is_null() {
                 SetForegroundWindow(foreground);
@@ -701,8 +717,9 @@ fn forward_wheel(window: HWND, message: &MSG) {
             };
             mouse_event(flags, 0, 0, delta, 0);
         }
-        ShowWindow(window, SW_SHOWNOACTIVATE);
-        InvalidateRect(window, null(), 0);
+        // WM_MOUSEWHEEL is posted to the focused window. Re-activate the
+        // overlay so the next physical wheel tick reaches this loop too.
+        window.show(true);
     }
 }
 
@@ -740,10 +757,19 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
     );
     let background = screen::grab(desktop, false)?;
     let desktop_graphics = rect(desktop.x, desktop.y, desktop.w, desktop.h);
-    let window = Popup::new("NuxShot · 滚动长截图", desktop_graphics, WS_EX_NOACTIVATE)?;
+    // Keep the scroll overlay active so Windows posts WM_MOUSEWHEEL to this
+    // message loop. A no-activate overlay leaves wheel input with the
+    // previously focused application and makes forwarding depend on the
+    // target window implementation.
+    let window = Popup::new("NuxShot · 滚动长截图", desktop_graphics, 0)?;
     let prefs = preferences::current();
-    let hide = scroll::overlaps(bounds, selected)
-        && unsafe { SetWindowDisplayAffinity(window.0, WDA_EXCLUDEFROMCAPTURE) == 0 };
+    // The confirmation surface covers the entire desktop. Exclude it from
+    // captures whenever Windows supports display affinity, and fall back to
+    // hiding it during each sample when affinity is unavailable. Checking the
+    // preview card bounds here is insufficient because that card is normally
+    // placed outside the selected area while the full-screen surface still
+    // covers it.
+    let hide = unsafe { SetWindowDisplayAffinity(window.0, WDA_EXCLUDEFROMCAPTURE) == 0 };
     unsafe {
         DwmFlush();
     }
@@ -756,7 +782,8 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
         bounds,
         selected,
     )?;
-    window.show(false);
+    window.show(true);
+    window.paint(&frame);
     let mut changed = Instant::now();
     ensure!(
         unsafe { SetTimer(window.0, 1, prefs.scroll_interval as u32, None) } != 0,
@@ -767,7 +794,7 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
             WM_PAINT if message.hwnd == window.0 => window.paint(&frame),
             WM_RBUTTONDOWN | WM_APP => return Ok(None),
             WM_LBUTTONDOWN => break,
-            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => forward_wheel(window.0, &message),
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => forward_wheel(&window, &message),
             WM_TIMER if message.hwnd == window.0 && message.wParam == 1 => {
                 if unsafe { GetAsyncKeyState(VK_ESCAPE as i32) } < 0 {
                     return Ok(None);
@@ -788,7 +815,7 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
                 }
                 let next = screen::grab(area, false)?;
                 if hide {
-                    window.show(false);
+                    window.show(true);
                 }
                 if strip.push(next)? {
                     changed = Instant::now();
@@ -800,6 +827,7 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
                         selected,
                     )?;
                     window.redraw();
+                    window.paint(&frame);
                 }
             }
             _ => dispatch(&message),

@@ -318,13 +318,16 @@ fn loupe(c: &Canvas, e: &Editor) {
     let source = pt((p.x * e.sx).floor(), (p.y * e.sy).floor());
     c.save();
     c.clip(rect(mid.x - 49.5, mid.y - 49.5, 99., 99.));
-    c.image(
-        &e.image,
-        mid.x - (source.x + 0.5) * cell,
-        mid.y - (source.y + 0.5) * cell,
-        cell,
-        cell,
-    );
+    // Drawing the entire desktop bitmap for an 11 × 11 magnifier forces GDI+
+    // to create and resample a full-size source image on every frame. Crop
+    // the tiny source patch first so the initial toolbar paint stays fast.
+    if e.image.w >= 11 && e.image.h >= 11 {
+        let left = (source.x as i32 - 5).clamp(0, e.image.w - 11);
+        let top = (source.y as i32 - 5).clamp(0, e.image.h - 11);
+        if let Ok(zoom) = e.image.crop(rect(left as f64, top as f64, 11., 11.)) {
+            c.image(&zoom, mid.x - 49.5, mid.y - 49.5, cell, cell);
+        }
+    }
     for i in 0..=11 {
         c.block(
             rect(mid.x - 49.5 + i as f64 * cell, mid.y - 50., 0.7, 100.),
