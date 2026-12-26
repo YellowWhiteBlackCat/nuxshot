@@ -169,7 +169,10 @@ unsafe extern "system" fn tray_window_proc(
             // made the taskbar the foreground owner, which used to make the
             // "活动窗口" action capture the 2560×72 taskbar instead.
             let foreground = GetForegroundWindow();
-            PostMessageW(window, TRAY_FORWARD, foreground as usize, param as isize);
+            // `param` is the icon identifier. The shell event itself is in
+            // the window procedure's `data` argument and must remain the
+            // forwarded message's `lParam` for tray_action to decode it.
+            PostMessageW(window, TRAY_FORWARD, foreground as usize, data);
             return 0;
         }
         DefWindowProcW(window, message, param, data)

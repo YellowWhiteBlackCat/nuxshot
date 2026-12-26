@@ -90,22 +90,6 @@ unsafe extern "system" fn procedure(
                 PostMessageW(window, WM_APP, 0, 0);
                 0
             }
-            // Paint a cheap solid backdrop synchronously when the overlay is
-            // first shown. The detailed editor frame is rendered by the main
-            // loop on the queued WM_PAINT that follows. This prevents the
-            // crosshair cursor from appearing over an unpainted desktop while
-            // the full-resolution image is being composed.
-            WM_PAINT => {
-                let mut paint = PAINTSTRUCT::default();
-                let context = BeginPaint(window, &mut paint);
-                let mut area = RECT::default();
-                GetClientRect(window, &mut area);
-                let brush = CreateSolidBrush(0x182233);
-                FillRect(context, &area, brush);
-                DeleteObject(brush.cast());
-                EndPaint(window, &paint);
-                0
-            }
             WM_ERASEBKGND => 1,
             _ => DefWindowProcW(window, message, param, data),
         }
@@ -156,9 +140,6 @@ impl Popup {
                 SetForegroundWindow(self.0);
                 SetFocus(self.0);
             }
-            self.redraw();
-            UpdateWindow(self.0);
-            // Queue the real frame after the synchronous backdrop paint.
             self.redraw();
         }
     }
@@ -705,12 +686,20 @@ fn forward_wheel(window: HWND, message: &MSG) {
             if !foreground.is_null() {
                 SetForegroundWindow(foreground);
             }
-            // WM_MOUSE(W)HEEL lParam is defined in screen coordinates.  It
-            // remains valid after the overlay is hidden because the pointer
-            // has not moved.  Converting it to client coordinates makes
-            // Chromium and several native controls ignore the event since
-            // they decode the coordinates as screen space.
-            SendMessageW(target, message.message, message.wParam, message.lParam);
+            // Re-inject the wheel through the normal input path after the
+            // overlay is hidden. Sending WM_MOUSEWHEEL directly to the HWND
+            // under the pointer skips the target thread's input queue, which
+            // makes Chromium and some native controls ignore the event.
+            // mouse_event preserves the original delta and lets Windows route
+            // the message to the foreground window just as a physical wheel
+            // tick would be routed.
+            let delta = (message.wParam >> 16) as i16 as i32;
+            let flags = if message.message == WM_MOUSEHWHEEL {
+                MOUSEEVENTF_HWHEEL
+            } else {
+                MOUSEEVENTF_WHEEL
+            };
+            mouse_event(flags, 0, 0, delta, 0);
         }
         ShowWindow(window, SW_SHOWNOACTIVATE);
         InvalidateRect(window, null(), 0);
