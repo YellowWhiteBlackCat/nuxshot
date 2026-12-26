@@ -290,6 +290,18 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
                     )?));
                 }
                 Event::Close | Event::Right | Event::Key(0xff1b, ..) => return Ok(None),
+                Event::Wheel(..) => {
+                    // The full-screen layer receives the wheel before the
+                    // application below it. The first wheel tick is already
+                    // consumed by GTK, so keep the layer hidden for several
+                    // frame intervals. That gives the next physical wheel
+                    // ticks time to reach the target page before restoring
+                    // the fixed context.
+                    win.hide();
+                    let passthrough = prefs.scroll_interval.saturating_mul(3).clamp(240, 500);
+                    pump_for(Duration::from_millis(passthrough));
+                    show();
+                }
                 _ => (),
             }
         }
