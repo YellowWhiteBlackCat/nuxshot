@@ -607,6 +607,10 @@ fn forward_wheel(window: HWND, message: &MSG) {
         ShowWindow(window, SW_HIDE);
         let target = WindowFromPoint(cursor);
         if !target.is_null() && target != window {
+            let foreground = GetAncestor(target, GA_ROOT);
+            if !foreground.is_null() {
+                SetForegroundWindow(foreground);
+            }
             let mut client = cursor;
             ScreenToClient(target, &mut client);
             let x = client.x as u16 as usize;
