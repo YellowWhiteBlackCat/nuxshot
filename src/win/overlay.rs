@@ -629,100 +629,6 @@ fn preview(strip: &scroll::Strip, area: Rect, bounds: Rect) -> Result<Image> {
     Ok(image)
 }
 
-fn scroll_frame(
-    background: &Image,
-    preview: &Image,
-    desktop: Rect,
-    preview_bounds: Rect,
-    selection: Rect,
-) -> Result<Image> {
-    let mut frame = Image::from_bytes(background.w, background.h, background.pixels())?;
-    {
-        let frame_bounds = frame.bounds();
-        let canvas = frame.canvas();
-        // Keep the selected page readable while the fixed desktop context is
-        // dimmed. A full-frame veil hides the content being scrolled.
-        let selection = rect(
-            selection.x - desktop.x,
-            selection.y - desktop.y,
-            selection.w,
-            selection.h,
-        );
-        let shade = |area: Rect| {
-            if area.w > 0. && area.h > 0. {
-                canvas.block(area, 0., 0x06101e, 0.44);
-            }
-        };
-        shade(rect(
-            frame_bounds.x,
-            frame_bounds.y,
-            frame_bounds.w,
-            selection.y,
-        ));
-        shade(rect(
-            frame_bounds.x,
-            selection.bottom(),
-            frame_bounds.w,
-            frame_bounds.bottom() - selection.bottom(),
-        ));
-        shade(rect(frame_bounds.x, selection.y, selection.x, selection.h));
-        shade(rect(
-            selection.right(),
-            selection.y,
-            frame_bounds.right() - selection.right(),
-            selection.h,
-        ));
-        canvas.image(
-            preview,
-            preview_bounds.x - desktop.x,
-            preview_bounds.y - desktop.y,
-            1.,
-            1.,
-        );
-        canvas.color(0x51eed1, 1.);
-        canvas.rounded(selection.inset(-0.7), 0.);
-        canvas.stroke(1.4);
-    }
-    Ok(frame)
-}
-
-fn forward_wheel(window: &Popup, message: &MSG) {
-    unsafe {
-        let mut cursor = POINT::default();
-        if GetCursorPos(&mut cursor) == 0 {
-            return;
-        }
-        // The full-screen confirmation surface owns the pointer. Temporarily
-        // remove it while forwarding the wheel to the window below, then
-        // restore and re-activate the fixed desktop frame.
-        ShowWindow(window.0, SW_HIDE);
-        let target = WindowFromPoint(cursor);
-        if !target.is_null() && target != window.0 {
-            let foreground = GetAncestor(target, GA_ROOT);
-            if !foreground.is_null() {
-                SetForegroundWindow(foreground);
-            }
-            // Re-inject the wheel through the normal input path after the
-            // overlay is hidden. Sending WM_MOUSEWHEEL directly to the HWND
-            // under the pointer skips the target thread's input queue, which
-            // makes Chromium and some native controls ignore the event.
-            // mouse_event preserves the original delta and lets Windows route
-            // the message to the foreground window just as a physical wheel
-            // tick would be routed.
-            let delta = (message.wParam >> 16) as i16 as i32;
-            let flags = if message.message == WM_MOUSEHWHEEL {
-                MOUSEEVENTF_HWHEEL
-            } else {
-                MOUSEEVENTF_WHEEL
-            };
-            mouse_event(flags, 0, 0, delta, 0);
-        }
-        // WM_MOUSEWHEEL is posted to the focused window. Re-activate the
-        // overlay so the next physical wheel tick reaches this loop too.
-        window.show(true);
-    }
-}
-
 pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
     ensure!(
         selection.w >= 90. && selection.h >= 120.,
@@ -755,35 +661,21 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
         preview_bounds.w,
         preview_bounds.h,
     );
-    let background = screen::grab(desktop, false)?;
-    let desktop_graphics = rect(desktop.x, desktop.y, desktop.w, desktop.h);
-    // Keep the scroll overlay active so Windows posts WM_MOUSEWHEEL to this
-    // message loop. A no-activate overlay leaves wheel input with the
-    // previously focused application and makes forwarding depend on the
-    // target window implementation.
-    let window = Popup::new("NuxShot · 滚动长截图", desktop_graphics, 0)?;
+    // Keep this window as a small, non-activating preview. The page below it
+    // receives physical wheel input directly, which is reliable for Chromium
+    // and native controls. A full-screen active overlay intercepts the wheel
+    // and has to steal focus back after every sample.
+    let window = Popup::new("NuxShot · 滚动长截图", bounds, WS_EX_NOACTIVATE)?;
     let prefs = preferences::current();
-    // The confirmation surface covers the entire desktop. Exclude it from
-    // captures whenever Windows supports display affinity, and fall back to
-    // hiding it during each sample when affinity is unavailable. Checking the
-    // preview card bounds here is insufficient because that card is normally
-    // placed outside the selected area while the full-screen surface still
-    // covers it.
-    let hide = unsafe { SetWindowDisplayAffinity(window.0, WDA_EXCLUDEFROMCAPTURE) == 0 };
+    let hide = scroll::overlaps(bounds, selected)
+        && unsafe { SetWindowDisplayAffinity(window.0, WDA_EXCLUDEFROMCAPTURE) == 0 };
     unsafe {
         DwmFlush();
     }
     let mut strip = scroll::Strip::new(screen::grab(area, false)?);
     let first = strip.height();
-    let mut frame = scroll_frame(
-        &background,
-        &preview(&strip, selected, bounds)?,
-        desktop_graphics,
-        bounds,
-        selected,
-    )?;
-    window.show(true);
-    window.paint(&frame);
+    let mut frame = preview(&strip, selected, bounds)?;
+    window.show(false);
     let mut changed = Instant::now();
     ensure!(
         unsafe { SetTimer(window.0, 1, prefs.scroll_interval as u32, None) } != 0,
@@ -794,7 +686,6 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
             WM_PAINT if message.hwnd == window.0 => window.paint(&frame),
             WM_RBUTTONDOWN | WM_APP => return Ok(None),
             WM_LBUTTONDOWN => break,
-            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => forward_wheel(&window, &message),
             WM_TIMER if message.hwnd == window.0 && message.wParam == 1 => {
                 if unsafe { GetAsyncKeyState(VK_ESCAPE as i32) } < 0 {
                     return Ok(None);
@@ -815,19 +706,12 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
                 }
                 let next = screen::grab(area, false)?;
                 if hide {
-                    window.show(true);
+                    window.show(false);
                 }
                 if strip.push(next)? {
                     changed = Instant::now();
-                    frame = scroll_frame(
-                        &background,
-                        &preview(&strip, selected, bounds)?,
-                        desktop_graphics,
-                        bounds,
-                        selected,
-                    )?;
+                    frame = preview(&strip, selected, bounds)?;
                     window.redraw();
-                    window.paint(&frame);
                 }
             }
             _ => dispatch(&message),

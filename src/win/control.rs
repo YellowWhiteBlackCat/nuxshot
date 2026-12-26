@@ -16,7 +16,6 @@ use nsh_engine::HostCall;
 use nsh_platform_windows::{AppOptions, AppView};
 use serde_json::{Value, json};
 use std::{
-    process::Command,
     ptr::{null, null_mut},
     sync::mpsc,
 };
@@ -483,16 +482,26 @@ fn launch(window: HWND, command: &str, call: Option<HostCall>, capture_window: O
     let action = command.to_owned();
     std::thread::spawn(move || {
         let result = (|| -> Result<()> {
-            let mut process = Command::new(std::env::current_exe()?);
-            process.arg(&action);
+            // Run the capture flow in this process. Starting a fresh nuxshot
+            // executable for every shortcut made the cursor change before
+            // the editor appeared, because platform and GDI+ initialization
+            // happened after the control center had already been hidden.
+            // Keeping the work on a worker thread preserves the control
+            // center message loop while removing that cold-start gap.
             if let Some(handle) = capture_window {
-                process.env("NUXSHOT_CAPTURE_HWND", handle.to_string());
+                unsafe {
+                    std::env::set_var("NUXSHOT_CAPTURE_HWND", handle.to_string());
+                }
             }
-            let mut child = process.spawn()?;
-            if capture {
-                ensure!(child.wait()?.success(), "操作失败");
+            let services =
+                PlatformServices::current().map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            let result = crate::win::run(&services, &action, None);
+            if capture_window.is_some() {
+                unsafe {
+                    std::env::remove_var("NUXSHOT_CAPTURE_HWND");
+                }
             }
-            Ok(())
+            result
         })();
         if restore {
             unsafe {

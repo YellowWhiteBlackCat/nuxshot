@@ -143,7 +143,6 @@ pub(crate) fn preview_bounds(b: Rect, r: Rect) -> Rect {
     rect((b.w - width - 8.).max(0.), y, width, height.floor())
 }
 
-#[cfg(test)]
 pub(crate) fn overlaps(a: Rect, b: Rect) -> bool {
     a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
 }
