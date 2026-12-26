@@ -146,7 +146,7 @@ extern "C" fn draw(_: Raw, cr: Raw, w: i32, h: i32, data: Raw) {
             c.rounded(selection.inset(-0.7), 0.);
             c.stroke(1.4);
         }
-    } else if s.role == Role::Capture {
+    } else if matches!(s.role, Role::Capture | Role::Edit) {
         c.scale(w as f64 / e.bounds.w, h as f64 / e.bounds.h);
         panel::paint(&c, &e, s.active.get());
     }
@@ -201,6 +201,7 @@ extern "C" fn submit(_: Raw, data: Raw) {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Role {
     Capture,
+    Edit,
     Pin,
     Progress,
 }
@@ -253,8 +254,13 @@ impl Window {
         preview: Option<Raw>,
         selection: Option<Rect>,
     ) -> Self {
-        let pin = role != Role::Capture;
-        let editor = Editor::new(image, screen.bounds.w, screen.bounds.h);
+        let pin = role == Role::Pin;
+        let local = role == Role::Edit;
+        let editor = if local {
+            Editor::new(image, image.w as f64, image.h as f64)
+        } else {
+            Editor::new(image, screen.bounds.w, screen.bounds.h)
+        };
         let mut state = Box::new(State {
             editor: RefCell::new(editor),
             queue: RefCell::new(VecDeque::new()),
@@ -272,6 +278,10 @@ impl Window {
             crate::icons::attach(&window);
             gtk_window_set_title(win, c"NuxShot".as_ptr());
             gtk_window_set_decorated(win, 0);
+            if local {
+                let image = &state.editor.borrow().image;
+                gtk_window_set_default_size(win, image.w, image.h);
+            }
             let layer = !capture::x11() && gtk_layer_is_supported() != 0;
             if layer {
                 gtk_layer_init_for_window(win);
@@ -284,17 +294,20 @@ impl Window {
                     match role {
                         Role::Progress => 0,
                         Role::Pin => 2,
-                        Role::Capture => 1,
+                        Role::Capture | Role::Edit => 1,
                     },
                 );
                 for edge in 0..4 {
                     gtk_layer_set_anchor(
                         win,
                         edge,
-                        (role != Role::Pin || edge == 0 || edge == 2) as i32,
+                        (role == Role::Capture
+                            || role == Role::Progress
+                            || (role == Role::Pin && (edge == 0 || edge == 2)))
+                            as i32,
                     )
                 }
-            } else if !pin || role == Role::Progress {
+            } else if role == Role::Capture || role == Role::Progress {
                 gtk_window_fullscreen_on_monitor(win, screen.monitor)
             }
             let area = gtk_drawing_area_new();
@@ -305,7 +318,7 @@ impl Window {
             );
             gtk_drawing_area_set_draw_func(area, draw, data, null_mut());
             let overlay = gtk_overlay_new();
-            let background = (role != Role::Progress)
+            let background = matches!(role, Role::Capture | Role::Pin)
                 .then(|| crate::native::Background::new(&state.editor.borrow().image));
             if role == Role::Progress {
                 if let Some(widget) = preview {

@@ -164,7 +164,12 @@ unsafe extern "system" fn tray_window_proc(
         // place. A separate message value avoids forwarding the same message
         // again if it is ever dispatched through this procedure.
         if message == TRAY {
-            PostMessageW(window, TRAY_FORWARD, param, data);
+            // Capture the real foreground window before opening Explorer's
+            // tray menu. By the time TrackPopupMenu returns, Windows may have
+            // made the taskbar the foreground owner, which used to make the
+            // "活动窗口" action capture the 2560×72 taskbar instead.
+            let foreground = GetForegroundWindow();
+            PostMessageW(window, TRAY_FORWARD, foreground as usize, param as isize);
             return 0;
         }
         DefWindowProcW(window, message, param, data)
@@ -267,7 +272,19 @@ impl TrayProvider for WindowsTray {
     }
 }
 
-fn menu(window: HWND) -> Option<(&'static str, Option<usize>)> {
+fn shell_surface(window: HWND) -> bool {
+    unsafe {
+        if window.is_null() {
+            return true;
+        }
+        let mut class = [0u16; 64];
+        let length = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
+        let name = String::from_utf16_lossy(&class[..length.max(0) as usize]);
+        matches!(name.as_str(), "Shell_TrayWnd" | "WorkerW" | "Progman")
+    }
+}
+
+fn menu(window: HWND, captured: HWND) -> Option<(&'static str, Option<usize>)> {
     unsafe {
         let menu = CreatePopupMenu();
         for (index, (_, label)) in ACTIONS.iter().enumerate() {
@@ -275,7 +292,14 @@ fn menu(window: HWND) -> Option<(&'static str, Option<usize>)> {
         }
         let mut cursor = POINT::default();
         GetCursorPos(&mut cursor);
-        let previous = GetForegroundWindow();
+        let previous = if !captured.is_null() && captured != window && !shell_surface(captured) {
+            captured
+        } else {
+            let foreground = GetForegroundWindow();
+            (!foreground.is_null() && foreground != window && !shell_surface(foreground))
+                .then_some(foreground)
+                .unwrap_or(null_mut())
+        };
         SetForegroundWindow(window);
         let id = TrackPopupMenu(
             menu,
@@ -554,7 +578,7 @@ pub fn run(services: &PlatformServices, background: bool) -> Result<()> {
                 match tray_action(message.lParam as u32, settings.preferences.tray_capture) {
                     Some(TrayAction::Capture) => Some(("capture", None)),
                     Some(TrayAction::Open) => Some(("open", None)),
-                    Some(TrayAction::Menu) => menu(message.hwnd),
+                    Some(TrayAction::Menu) => menu(message.hwnd, message.wParam as HWND),
                     None => None,
                 }
             }

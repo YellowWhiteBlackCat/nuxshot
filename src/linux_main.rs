@@ -58,7 +58,17 @@ fn capture_ui(screens: &[Screen], initial: Option<Image>) -> Result<()> {
     let windows: Vec<_> = screens
         .iter()
         .zip(images)
-        .map(|(s, image)| Window::new(s, image, window::Role::Capture))
+        .map(|(s, image)| {
+            Window::new(
+                s,
+                image,
+                if loaded {
+                    window::Role::Edit
+                } else {
+                    window::Role::Capture
+                },
+            )
+        })
         .collect();
     let mut current = 0;
     for win in &windows {

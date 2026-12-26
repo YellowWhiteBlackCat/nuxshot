@@ -350,7 +350,11 @@ pub fn edit(image: Image, origin: Point, loaded: bool) -> Result<Option<(Action,
 
 fn pin_editor(services: &PlatformServices, image: &Image) -> Result<()> {
     let source = Image::from_data(image.w, image.h, image.pixels().to_vec())?;
-    let Some((action, editor)) = edit(source, pt(0., 0.), true)? else {
+    // Reopen the pinned bitmap in the same local editor used for a normal
+    // screenshot.  The loaded-file mode intentionally expands to a full
+    // screen canvas, which is useful for opening a file but makes a pin edit
+    // feel like a new capture instead of a continuation of the pin workflow.
+    let Some((action, editor)) = edit(source, pt(0., 0.), false)? else {
         return Ok(());
     };
     let selection = editor.selection.unwrap_or(editor.bounds);
