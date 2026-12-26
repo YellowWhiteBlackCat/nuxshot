@@ -705,16 +705,12 @@ fn forward_wheel(window: HWND, message: &MSG) {
             if !foreground.is_null() {
                 SetForegroundWindow(foreground);
             }
-            let mut client = cursor;
-            ScreenToClient(target, &mut client);
-            let x = client.x as u16 as usize;
-            let y = client.y as u16 as usize;
-            SendMessageW(
-                target,
-                message.message,
-                message.wParam,
-                (x | (y << 16)) as isize,
-            );
+            // WM_MOUSE(W)HEEL lParam is defined in screen coordinates.  It
+            // remains valid after the overlay is hidden because the pointer
+            // has not moved.  Converting it to client coordinates makes
+            // Chromium and several native controls ignore the event since
+            // they decode the coordinates as screen space.
+            SendMessageW(target, message.message, message.wParam, message.lParam);
         }
         ShowWindow(window, SW_SHOWNOACTIVATE);
         InvalidateRect(window, null(), 0);
