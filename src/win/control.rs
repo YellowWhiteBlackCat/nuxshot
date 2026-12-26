@@ -22,7 +22,7 @@ use std::{
 };
 use windows_sys::{
     Win32::{
-        Foundation::{HWND, POINT},
+        Foundation::{HWND, POINT, RECT},
         Graphics::{Dwm::DwmFlush, Gdi::UpdateWindow},
         System::LibraryLoader::GetModuleHandleW,
         System::Threading::{AttachThreadInput, GetCurrentThreadId},
@@ -284,6 +284,43 @@ fn shell_surface(window: HWND) -> bool {
     }
 }
 
+fn application_window(window: HWND, excluded: HWND) -> bool {
+    unsafe {
+        if window.is_null()
+            || window == excluded
+            || IsWindowVisible(window) == 0
+            || shell_surface(window)
+            || !GetWindow(window, GW_OWNER).is_null()
+            || GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0
+        {
+            return false;
+        }
+        let mut bounds = RECT::default();
+        GetWindowRect(window, &mut bounds) != 0
+            && bounds.right > bounds.left
+            && bounds.bottom > bounds.top
+    }
+}
+
+fn z_order_application(excluded: HWND) -> HWND {
+    unsafe {
+        // When the tray icon is clicked, Explorer can become the foreground
+        // window before the callback arrives. Walk the top-level z-order so
+        // the most recently visible application below the shell is retained.
+        let mut current = GetTopWindow(null_mut());
+        for _ in 0..512 {
+            if application_window(current, excluded) {
+                return current;
+            }
+            if current.is_null() {
+                break;
+            }
+            current = GetWindow(current, GW_HWNDNEXT);
+        }
+        null_mut()
+    }
+}
+
 fn menu(window: HWND, captured: HWND) -> Option<(&'static str, Option<usize>)> {
     unsafe {
         let menu = CreatePopupMenu();
@@ -292,14 +329,10 @@ fn menu(window: HWND, captured: HWND) -> Option<(&'static str, Option<usize>)> {
         }
         let mut cursor = POINT::default();
         GetCursorPos(&mut cursor);
-        let previous = if !captured.is_null() && captured != window && !shell_surface(captured) {
-            captured
-        } else {
-            let foreground = GetForegroundWindow();
-            (!foreground.is_null() && foreground != window && !shell_surface(foreground))
-                .then_some(foreground)
-                .unwrap_or(null_mut())
-        };
+        let previous = [captured, GetForegroundWindow()]
+            .into_iter()
+            .find(|&candidate| application_window(candidate, window))
+            .unwrap_or_else(|| z_order_application(window));
         SetForegroundWindow(window);
         let id = TrackPopupMenu(
             menu,

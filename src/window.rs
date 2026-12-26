@@ -140,8 +140,29 @@ extern "C" fn draw(_: Raw, cr: Raw, w: i32, h: i32, data: Raw) {
             w as f64 / e.image.w.max(1) as f64,
             h as f64 / e.image.h.max(1) as f64,
         );
-        c.block(rect(0., 0., w as f64, h as f64), 0., 0x06101e, 0.44);
         if let Some(selection) = s.selection {
+            // Keep the selected page clear so the user can see where the
+            // scroll input is landing while the rest of the desktop is dimmed.
+            let shade = |area: Rect| {
+                if area.w > 0. && area.h > 0. {
+                    c.block(area, 0., 0x06101e, 0.44);
+                }
+            };
+            let bounds = rect(0., 0., w as f64, h as f64);
+            shade(rect(bounds.x, bounds.y, bounds.w, selection.y));
+            shade(rect(
+                bounds.x,
+                selection.bottom(),
+                bounds.w,
+                bounds.bottom() - selection.bottom(),
+            ));
+            shade(rect(bounds.x, selection.y, selection.x, selection.h));
+            shade(rect(
+                selection.right(),
+                selection.y,
+                bounds.right() - selection.right(),
+                selection.h,
+            ));
             c.color(0x51eed1, 1.);
             c.rounded(selection.inset(-0.7), 0.);
             c.stroke(1.4);
@@ -257,7 +278,9 @@ impl Window {
         let pin = role == Role::Pin;
         let local = role == Role::Edit;
         let editor = if local {
-            Editor::new(image, image.w as f64, image.h as f64)
+            let width = image.w as f64;
+            let height = image.h as f64;
+            Editor::new(image, width, height)
         } else {
             Editor::new(image, screen.bounds.w, screen.bounds.h)
         };
@@ -318,7 +341,7 @@ impl Window {
             );
             gtk_drawing_area_set_draw_func(area, draw, data, null_mut());
             let overlay = gtk_overlay_new();
-            let background = matches!(role, Role::Capture | Role::Pin)
+            let background = matches!(role, Role::Capture | Role::Edit | Role::Pin)
                 .then(|| crate::native::Background::new(&state.editor.borrow().image));
             if role == Role::Progress {
                 if let Some(widget) = preview {
