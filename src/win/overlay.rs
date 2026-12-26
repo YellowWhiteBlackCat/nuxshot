@@ -90,6 +90,22 @@ unsafe extern "system" fn procedure(
                 PostMessageW(window, WM_APP, 0, 0);
                 0
             }
+            // Paint a cheap solid backdrop synchronously when the overlay is
+            // first shown. The detailed editor frame is rendered by the main
+            // loop on the queued WM_PAINT that follows. This prevents the
+            // crosshair cursor from appearing over an unpainted desktop while
+            // the full-resolution image is being composed.
+            WM_PAINT => {
+                let mut paint = PAINTSTRUCT::default();
+                let context = BeginPaint(window, &mut paint);
+                let mut area = RECT::default();
+                GetClientRect(window, &mut area);
+                let brush = CreateSolidBrush(0x182233);
+                FillRect(context, &area, brush);
+                DeleteObject(brush.cast());
+                EndPaint(window, &paint);
+                0
+            }
             WM_ERASEBKGND => 1,
             _ => DefWindowProcW(window, message, param, data),
         }
@@ -140,6 +156,9 @@ impl Popup {
                 SetForegroundWindow(self.0);
                 SetFocus(self.0);
             }
+            self.redraw();
+            UpdateWindow(self.0);
+            // Queue the real frame after the synchronous backdrop paint.
             self.redraw();
         }
     }
@@ -198,6 +217,70 @@ fn key(code: usize) -> u32 {
         VK_LEFT..=VK_DOWN => 0xff51 + code as u32 - VK_LEFT as u32,
         _ => code as u32,
     }
+}
+
+struct WindowSearch {
+    owner: HWND,
+    point: POINT,
+    candidate: Option<RECT>,
+}
+
+unsafe extern "system" fn find_window(hwnd: HWND, data: isize) -> i32 {
+    let search = unsafe { &mut *(data as *mut WindowSearch) };
+    if hwnd == search.owner || unsafe { IsWindowVisible(hwnd) } == 0 {
+        return 1;
+    }
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 };
+    if style & WS_EX_TOOLWINDOW != 0 {
+        return 1;
+    }
+    let mut area = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut area) } != 0
+        && search.point.x >= area.left
+        && search.point.x < area.right
+        && search.point.y >= area.top
+        && search.point.y < area.bottom
+        && area.right - area.left >= 24
+        && area.bottom - area.top >= 24
+    {
+        search.candidate = Some(area);
+        return 0;
+    }
+    1
+}
+
+fn native_window_hover(
+    owner: HWND,
+    point: POINT,
+    scale: f64,
+    origin: Point,
+    bounds: Rect,
+) -> Option<Rect> {
+    // EnumWindows follows z-order and includes other applications. This
+    // avoids hiding the capture overlay on every mouse move and still finds
+    // the real top-level window under the pointer.
+    let mut search = WindowSearch {
+        owner,
+        point,
+        candidate: None,
+    };
+    unsafe {
+        EnumWindows(
+            Some(find_window),
+            (&mut search as *mut WindowSearch).cast::<()>() as isize,
+        );
+    }
+    let area = search.candidate?;
+    let a = bounds.constrain(pt(
+        (area.left as f64 - origin.x) / scale,
+        (area.top as f64 - origin.y) / scale,
+    ));
+    let b = bounds.constrain(pt(
+        (area.right as f64 - origin.x) / scale,
+        (area.bottom as f64 - origin.y) / scale,
+    ));
+    let candidate = Rect::between(a, b);
+    (candidate.w >= 24. && candidate.h >= 24.).then_some(candidate)
 }
 
 fn type_text(window: &Popup, at: Point, scale: f64, editor: &mut Editor) -> Result<()> {
@@ -325,6 +408,17 @@ pub fn edit(image: Image, origin: Point, loaded: bool) -> Result<Option<(Action,
             }
             WM_MOUSEMOVE => {
                 editor.motion(point);
+                if editor.idle() && editor.selection.is_none() && preferences::current().snap {
+                    let screen = POINT {
+                        x: (origin.x + point.x * scale).round() as i32,
+                        y: (origin.y + point.y * scale).round() as i32,
+                    };
+                    if let Some(candidate) =
+                        native_window_hover(window.0, screen, scale, origin, editor.bounds)
+                    {
+                        editor.hover = Some(candidate);
+                    }
+                }
                 None
             }
             WM_MOUSEWHEEL => Some(Action::Size(wheel(&message))),

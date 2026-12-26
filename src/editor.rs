@@ -176,6 +176,7 @@ pub struct Editor {
     marks: Vec<Mark>,
     redo: Vec<Mark>,
     drag: Option<Drag>,
+    snap_target: Option<Rect>,
 }
 impl Editor {
     pub fn new(image: Image, width: f64, height: f64) -> Self {
@@ -194,6 +195,7 @@ impl Editor {
             marks: vec![],
             redo: vec![],
             drag: None,
+            snap_target: None,
         }
     }
     pub fn pixels(&self, r: Rect) -> Rect {
@@ -298,7 +300,9 @@ impl Editor {
         if !self.bounds.has(p) {
             return None;
         }
+        let snap_target = self.hover;
         self.reset();
+        self.snap_target = snap_target;
         self.drag = Some(Drag::Select(p));
         None
     }
@@ -348,8 +352,12 @@ impl Editor {
         match self.drag.take() {
             Some(Drag::Draw(mark)) => self.push(mark),
             Some(Drag::Select(_)) if self.selection.is_some_and(|r| r.w < 2. || r.h < 2.) => {
-                self.selection = crate::preferences::current().snap.then(|| self.snap(p));
+                self.selection = self
+                    .snap_target
+                    .take()
+                    .or_else(|| crate::preferences::current().snap.then(|| self.snap(p)));
             }
+            Some(Drag::Select(_)) => self.snap_target = None,
             _ => (),
         }
     }
@@ -397,6 +405,7 @@ impl Editor {
         self.selection = None;
         self.hover = None;
         self.drag = None;
+        self.snap_target = None;
         self.marks.clear();
         self.redo.clear();
         self.tool = Tool::Move;
