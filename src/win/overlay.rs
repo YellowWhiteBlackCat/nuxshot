@@ -549,7 +549,38 @@ fn scroll_frame(
     {
         let frame_bounds = frame.bounds();
         let canvas = frame.canvas();
-        canvas.block(frame_bounds, 0., 0x06101e, 0.44);
+        // Keep the selected page readable while the fixed desktop context is
+        // dimmed. A full-frame veil hides the content being scrolled.
+        let selection = rect(
+            selection.x - desktop.x,
+            selection.y - desktop.y,
+            selection.w,
+            selection.h,
+        );
+        let shade = |area: Rect| {
+            if area.w > 0. && area.h > 0. {
+                canvas.block(area, 0., 0x06101e, 0.44);
+            }
+        };
+        shade(rect(
+            frame_bounds.x,
+            frame_bounds.y,
+            frame_bounds.w,
+            selection.y,
+        ));
+        shade(rect(
+            frame_bounds.x,
+            selection.bottom(),
+            frame_bounds.w,
+            frame_bounds.bottom() - selection.bottom(),
+        ));
+        shade(rect(frame_bounds.x, selection.y, selection.x, selection.h));
+        shade(rect(
+            selection.right(),
+            selection.y,
+            frame_bounds.right() - selection.right(),
+            selection.h,
+        ));
         canvas.image(
             preview,
             preview_bounds.x - desktop.x,
@@ -558,19 +589,38 @@ fn scroll_frame(
             1.,
         );
         canvas.color(0x51eed1, 1.);
-        canvas.rounded(
-            rect(
-                selection.x - desktop.x,
-                selection.y - desktop.y,
-                selection.w,
-                selection.h,
-            )
-            .inset(-0.7),
-            0.,
-        );
+        canvas.rounded(selection.inset(-0.7), 0.);
         canvas.stroke(1.4);
     }
     Ok(frame)
+}
+
+fn forward_wheel(window: HWND, message: &MSG) {
+    unsafe {
+        let mut cursor = POINT::default();
+        if GetCursorPos(&mut cursor) == 0 {
+            return;
+        }
+        // The full-screen confirmation surface owns the pointer. Temporarily
+        // remove it while forwarding the wheel to the window below, then
+        // restore the fixed desktop frame without activating that window.
+        ShowWindow(window, SW_HIDE);
+        let target = WindowFromPoint(cursor);
+        if !target.is_null() && target != window {
+            let mut client = cursor;
+            ScreenToClient(target, &mut client);
+            let x = client.x as u16 as usize;
+            let y = client.y as u16 as usize;
+            SendMessageW(
+                target,
+                message.message,
+                message.wParam,
+                (x | (y << 16)) as isize,
+            );
+        }
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+        InvalidateRect(window, null(), 0);
+    }
 }
 
 pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
@@ -634,6 +684,7 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
             WM_PAINT if message.hwnd == window.0 => window.paint(&frame),
             WM_RBUTTONDOWN | WM_APP => return Ok(None),
             WM_LBUTTONDOWN => break,
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => forward_wheel(window.0, &message),
             WM_TIMER if message.hwnd == window.0 && message.wParam == 1 => {
                 if unsafe { GetAsyncKeyState(VK_ESCAPE as i32) } < 0 {
                     return Ok(None);
