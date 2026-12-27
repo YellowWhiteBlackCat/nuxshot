@@ -112,6 +112,10 @@ fn actions(host: &HostChannel, window: gtk::Window) {
             let _ = sender.unbounded_send(call);
         });
     }
+    // `spawn_future_local` owns its future for the lifetime of the GTK main
+    // loop. Clone the host handle instead of capturing the borrowed function
+    // argument, which keeps the Linux build valid under the `'static` bound.
+    let host = host.clone();
     glib::spawn_future_local(async move {
         while let Some(call) = receiver.next().await {
             if call.name() == "directory" {
