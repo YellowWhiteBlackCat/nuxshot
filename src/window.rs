@@ -597,8 +597,18 @@ impl Window {
                 } else {
                     crate::output::ocr(&editor.image)?
                 };
-                crate::output::text(&value)?;
-                crate::output::success(&format!("已复制 {} 个字符", value.chars().count()));
+                if action == PinAction::Ocr {
+                    if let Some(edited) = crate::output::edit_text(&value)? {
+                        crate::output::text(&edited)?;
+                        crate::output::success(&format!(
+                            "已复制 {} 个字符",
+                            edited.chars().count()
+                        ));
+                    }
+                } else {
+                    crate::output::text(&value)?;
+                    crate::output::success(&format!("已复制 {} 个字符", value.chars().count()));
+                }
                 Ok(false)
             }
             PinAction::Close => Ok(true),

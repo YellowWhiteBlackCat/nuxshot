@@ -7,6 +7,8 @@ use std::{
 };
 use tempfile::{Builder, NamedTempFile};
 
+use nsh_platform_linux::gtk4::{self as gtk, prelude::*};
+
 pub fn notify(message: &str) {
     let _ = crate::platform::host::PlatformServices::linux_shared()
         .and_then(|services| services.notify("NuxShot", message));
@@ -80,6 +82,9 @@ pub fn paste() -> Result<Image> {
     Image::from_bytes(pixels.width as i32, pixels.height as i32, &pixels.rgba)
 }
 pub fn ocr(image: &Image) -> Result<String> {
+    if let Some(value) = crate::ocr_backend::try_paddle(image)? {
+        return Ok(value);
+    }
     let file = png(image)?;
     let list = Command::new("tesseract")
         .arg("--list-langs")
@@ -109,6 +114,73 @@ pub fn ocr(image: &Image) -> Result<String> {
     let value = String::from_utf8(result.stdout)?;
     ensure!(!value.trim().is_empty(), "未识别到文字。可用语言 {langs}");
     Ok(value.trim().into())
+}
+
+/// Show OCR text in an editable window. Clipboard writes happen only after
+/// the user presses the copy button, so recognition mistakes and line breaks
+/// can be corrected first.
+pub fn edit_text(value: &str) -> Result<Option<String>> {
+    let window = gtk::Window::builder()
+        .title("NuxShot · 识别结果")
+        .default_width(720)
+        .default_height(480)
+        .build();
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    root.set_margin_top(16);
+    root.set_margin_bottom(16);
+    root.set_margin_start(16);
+    root.set_margin_end(16);
+
+    let view = gtk::TextView::new();
+    view.set_wrap_mode(gtk::WrapMode::WordChar);
+    view.set_vexpand(true);
+    view.buffer().set_text(value);
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&view)
+        .vexpand(true)
+        .hexpand(true)
+        .build();
+    root.append(&scroll);
+
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    buttons.set_halign(gtk::Align::End);
+    let copy = gtk::Button::with_label("复制");
+    let close = gtk::Button::with_label("关闭");
+    buttons.append(&copy);
+    buttons.append(&close);
+    root.append(&buttons);
+    window.set_child(Some(&root));
+
+    let (sender, receiver) = std::sync::mpsc::channel::<bool>();
+    let sender_copy = sender.clone();
+    copy.connect_clicked(move |_| {
+        let _ = sender_copy.send(true);
+    });
+    let sender_close = sender.clone();
+    close.connect_clicked(move |_| {
+        let _ = sender_close.send(false);
+    });
+    window.connect_close_request(move |_| {
+        let _ = sender.send(false);
+        gtk::glib::Propagation::Proceed
+    });
+    window.present();
+
+    let copied = loop {
+        if let Ok(copied) = receiver.try_recv() {
+            break copied;
+        }
+        crate::window::step(true);
+    };
+    let result = if copied {
+        let buffer = view.buffer();
+        let (start, end) = buffer.bounds();
+        Some(buffer.text(&start, &end, true).to_string())
+    } else {
+        None
+    };
+    window.close();
+    Ok(result)
 }
 
 pub fn qr(image: &Image) -> Result<String> {

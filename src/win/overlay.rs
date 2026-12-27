@@ -455,11 +455,15 @@ fn pin_editor(services: &PlatformServices, image: &Image) -> Result<()> {
         Action::Save => save(services, &image),
         Action::Ocr | Action::Qr => {
             let value = recognize(&image, action == Action::Qr)?;
-            services.write_clipboard_text(&value)?;
-            success(
-                services,
-                &format!("已复制 {} 个字符", value.chars().count()),
-            );
+            if action == Action::Ocr {
+                super::handle_ocr_result(services, &value)?;
+            } else {
+                services.write_clipboard_text(&value)?;
+                success(
+                    services,
+                    &format!("已复制 {} 个字符", value.chars().count()),
+                );
+            }
             Ok(())
         }
         Action::Pin => pin(services, &image, pt(selection.x, selection.y)),
@@ -483,11 +487,15 @@ fn run_pin_action(services: &PlatformServices, image: &Image, action: PinAction)
         }
         PinAction::Ocr | PinAction::Qr => {
             let value = recognize(image, action == PinAction::Qr)?;
-            services.write_clipboard_text(&value)?;
-            success(
-                services,
-                &format!("已复制 {} 个字符", value.chars().count()),
-            );
+            if action == PinAction::Ocr {
+                super::handle_ocr_result(services, &value)?;
+            } else {
+                services.write_clipboard_text(&value)?;
+                success(
+                    services,
+                    &format!("已复制 {} 个字符", value.chars().count()),
+                );
+            }
             Ok(false)
         }
         PinAction::Close => Ok(true),

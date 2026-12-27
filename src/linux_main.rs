@@ -193,8 +193,18 @@ fn capture_ui(screens: &[Screen], initial: Option<Image>) -> Result<()> {
                             } else {
                                 output::ocr(&image)?
                             };
-                            output::text(&text)?;
-                            output::success(&format!("已复制 {} 个字符", text.chars().count()));
+                            if a == Action::Ocr {
+                                if let Some(edited) = output::edit_text(&text)? {
+                                    output::text(&edited)?;
+                                    output::success(&format!(
+                                        "已复制 {} 个字符",
+                                        edited.chars().count()
+                                    ));
+                                }
+                            } else {
+                                output::text(&text)?;
+                                output::success(&format!("已复制 {} 个字符", text.chars().count()));
+                            }
                         }
                         _ => bail!("未知操作"),
                     }

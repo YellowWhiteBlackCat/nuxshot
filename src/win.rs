@@ -28,7 +28,11 @@ use windows::{
     Win32::System::Ole::{OleInitialize, OleUninitialize},
 };
 use windows_sys::{
-    Win32::UI::{HiDpi::*, WindowsAndMessaging::*},
+    Win32::{
+        Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{HiDpi::*, Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*},
+    },
     core::w,
 };
 
@@ -48,6 +52,9 @@ pub fn show_error(error: &anyhow::Error) {
 }
 
 fn ocr(image: &Image, language: &str) -> Result<String> {
+    if let Some(value) = crate::ocr_backend::try_paddle(image)? {
+        return Ok(value);
+    }
     let engine = match language {
         "auto" => OcrEngine::TryCreateFromUserProfileLanguages(),
         value => {
@@ -82,6 +89,145 @@ fn ocr(image: &Image, language: &str) -> Result<String> {
     let text = lines.join("\n");
     ensure!(!text.trim().is_empty(), "选区内未识别到文字");
     Ok(text)
+}
+
+unsafe extern "system" fn ocr_window_procedure(
+    window: windows_sys::Win32::Foundation::HWND,
+    message: u32,
+    param: usize,
+    data: isize,
+) -> isize {
+    unsafe { DefWindowProcW(window, message, param, data) }
+}
+
+fn edit_ocr_text(value: &str) -> Result<Option<String>> {
+    const COPY: usize = 1;
+    const CLOSE: usize = 2;
+    unsafe {
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(ocr_window_procedure),
+            hInstance: GetModuleHandleW(std::ptr::null()),
+            lpszClassName: w!("NuxShot.OcrResult"),
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        let window = CreateWindowExW(
+            WS_EX_DLGMODALFRAME,
+            class.lpszClassName,
+            wide("NuxShot · 识别结果").as_ptr(),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            760,
+            540,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            class.hInstance,
+            std::ptr::null(),
+        );
+        ensure!(!window.is_null(), "无法创建 OCR 编辑窗口");
+        let edit = CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            w!("EDIT"),
+            std::ptr::null(),
+            WS_VISIBLE
+                | WS_CHILD
+                | WS_TABSTOP
+                | WS_VSCROLL
+                | ES_MULTILINE as u32
+                | ES_AUTOVSCROLL as u32
+                | ES_WANTRETURN as u32,
+            16,
+            16,
+            712,
+            420,
+            window,
+            std::ptr::null_mut(),
+            class.hInstance,
+            std::ptr::null(),
+        );
+        ensure!(!edit.is_null(), "无法创建 OCR 编辑框");
+        SetWindowTextW(edit, wide(value).as_ptr());
+        SendMessageW(
+            edit,
+            WM_SETFONT,
+            GetStockObject(DEFAULT_GUI_FONT) as usize,
+            1,
+        );
+
+        let copy = CreateWindowExW(
+            0,
+            w!("BUTTON"),
+            wide("复制").as_ptr(),
+            WS_VISIBLE | WS_CHILD | WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
+            536,
+            456,
+            90,
+            34,
+            window,
+            COPY as *mut std::ffi::c_void,
+            class.hInstance,
+            std::ptr::null(),
+        );
+        let close = CreateWindowExW(
+            0,
+            w!("BUTTON"),
+            wide("关闭").as_ptr(),
+            WS_VISIBLE | WS_CHILD | WS_TABSTOP,
+            638,
+            456,
+            90,
+            34,
+            window,
+            CLOSE as *mut std::ffi::c_void,
+            class.hInstance,
+            std::ptr::null(),
+        );
+        ensure!(!copy.is_null() && !close.is_null(), "无法创建 OCR 操作按钮");
+        SetFocus(edit);
+        SendMessageW(edit, 0x00b1, 0, -1);
+
+        let mut message = MSG::default();
+        let copied = loop {
+            let status = GetMessageW(&mut message, std::ptr::null_mut(), 0, 0);
+            if status <= 0 {
+                break false;
+            }
+            if message.message == WM_COMMAND && message.hwnd == window {
+                match (message.wParam & 0xffff) as usize {
+                    COPY => break true,
+                    CLOSE => break false,
+                    _ => (),
+                }
+            }
+            if message.message == WM_CLOSE && message.hwnd == window {
+                break false;
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        };
+        let result = if copied {
+            let mut text = vec![0; GetWindowTextLengthW(edit) as usize + 1];
+            let count = GetWindowTextW(edit, text.as_mut_ptr(), text.len() as i32);
+            Some(String::from_utf16_lossy(&text[..count as usize]))
+        } else {
+            None
+        };
+        DestroyWindow(window);
+        Ok(result)
+    }
+}
+
+fn handle_ocr_result(services: &PlatformServices, value: &str) -> Result<()> {
+    if let Some(edited) = edit_ocr_text(value)? {
+        services.write_clipboard_text(&edited)?;
+        success(
+            services,
+            &format!("已复制 {} 个字符", edited.chars().count()),
+        );
+    }
+    Ok(())
 }
 
 fn recognize(image: &Image, barcode: bool) -> Result<String> {
@@ -231,8 +377,12 @@ fn execute(services: &PlatformServices, command: &str, path: Option<&Path>) -> R
         ),
         Action::Ocr | Action::Qr => {
             let result = recognize(&image, action == Action::Qr)?;
-            services.write_clipboard_text(&result)?;
-            success(services, "识别结果已复制到剪贴板");
+            if action == Action::Ocr {
+                handle_ocr_result(services, &result)?;
+            } else {
+                services.write_clipboard_text(&result)?;
+                success(services, "识别结果已复制到剪贴板");
+            }
             Ok(())
         }
         _ => Ok(()),
