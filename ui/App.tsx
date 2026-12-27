@@ -57,7 +57,13 @@ const warning = signal(params.shortcutWarning ?? "");
 const error = signal("");
 const saving = signal(false);
 const busyAction = signal("");
-const ocrModels = signal<OcrModel[]>(params.ocrModels ?? []);
+// The NSH test shim exposes `signal` as an untyped runtime value. Keep the
+// model signal typed here so callbacks remain checked by the CI TypeScript
+// pass while the production NSH implementation is still used at runtime.
+type OcrModelsSignal = (() => OcrModel[]) & {
+  set(value: OcrModel[]): void;
+};
+const ocrModels = signal(params.ocrModels ?? []) as OcrModelsSignal;
 const downloadingOcr = signal("");
 const ocrProgress = signal(0);
 const names = ["通用", "截图与标注", "贴图与识别", "长截图", "快捷键"];
