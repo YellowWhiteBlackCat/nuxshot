@@ -24,9 +24,12 @@ fn displacement(a: &Image, b: &Image) -> Option<usize> {
     }
     let mut best = (f64::INFINITY, 0);
     let mut scores = Vec::new();
-    let max = h * 2 / 3;
+    let margin = h / 12;
+    // Keep searching while there is still a usable overlap. Fast wheel input
+    // can move the page by more than two thirds of the viewport between
+    // samples, which used to make the capture look finished immediately.
+    let max = h.saturating_sub(margin * 2 + 1);
     for dy in 0..=max {
-        let margin = h / 12;
         let span = h - dy - margin * 2;
         let mut difference = 0u64;
         let mut detail = 0u64;
@@ -85,12 +88,20 @@ impl Strip {
     pub(crate) fn height(&self) -> usize {
         self.data.len() / (4 * self.last.w as usize)
     }
+
+    pub(crate) fn differs(&self, next: &Image) -> bool {
+        self.last.pixels() != next.pixels()
+    }
     pub(crate) fn push(&mut self, next: Image) -> Result<bool> {
         ensure!(
             next.w == self.last.w && next.h == self.last.h,
             "滚动期间显示比例发生变化"
         );
         let Some(delta) = displacement(&self.last, &next) else {
+            // Always advance the reference frame. If the user scrolls faster
+            // than one sampling interval, comparing against an old frame can
+            // make the next displacement exceed the match range forever.
+            self.last = next;
             return Ok(false);
         };
         let stride = next.w as usize * 4;

@@ -702,6 +702,85 @@ impl ScrollBorder {
     }
 }
 
+struct ScrollShade {
+    segments: Vec<(Popup, Image)>,
+}
+
+impl ScrollShade {
+    fn new(background: &Image, desktop: Rect, selection: Rect) -> Result<Self> {
+        let frame = desktop;
+        let specs = [
+            rect(frame.x, frame.y, frame.w, selection.y - frame.y),
+            rect(
+                frame.x,
+                selection.bottom(),
+                frame.w,
+                frame.bottom() - selection.bottom(),
+            ),
+            rect(frame.x, selection.y, selection.x - frame.x, selection.h),
+            rect(
+                selection.right(),
+                selection.y,
+                frame.right() - selection.right(),
+                selection.h,
+            ),
+        ];
+        let mut segments = Vec::with_capacity(specs.len());
+        for area in specs {
+            if area.w <= 0. || area.h <= 0. {
+                continue;
+            }
+            let bounds = rect(
+                area.x.round(),
+                area.y.round(),
+                area.w.round(),
+                area.h.round(),
+            );
+            let source = rect(
+                (bounds.x - desktop.x).round(),
+                (bounds.y - desktop.y).round(),
+                bounds.w,
+                bounds.h,
+            );
+            let mut image = background.crop(source)?;
+            let image_bounds = image.bounds();
+            image.canvas().block(image_bounds, 0., 0x06101e, 0.44);
+            let window = Popup::new("NuxShot · 滚动遮罩", bounds, WS_EX_NOACTIVATE)?;
+            segments.push((window, image));
+        }
+        Ok(Self { segments })
+    }
+
+    fn show(&self) {
+        for (window, _) in &self.segments {
+            window.show(false);
+        }
+    }
+
+    fn hide(&self) {
+        for (window, _) in &self.segments {
+            unsafe {
+                ShowWindow(window.0, SW_HIDE);
+            }
+        }
+    }
+
+    fn excluded_from_capture(&self) -> bool {
+        self.segments.iter().all(|(window, _)| unsafe {
+            SetWindowDisplayAffinity(window.0, WDA_EXCLUDEFROMCAPTURE) != 0
+        })
+    }
+
+    fn paint(&self, hwnd: HWND) -> bool {
+        let Some((window, image)) = self.segments.iter().find(|(window, _)| window.0 == hwnd)
+        else {
+            return false;
+        };
+        window.paint(image);
+        true
+    }
+}
+
 pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
     ensure!(
         selection.w >= 90. && selection.h >= 120.,
@@ -713,7 +792,13 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
         w: selection.w,
         h: selection.h,
     };
-    let desktop = screen::desktop();
+    let desktop_area = screen::desktop();
+    let desktop = rect(
+        desktop_area.x,
+        desktop_area.y,
+        desktop_area.w,
+        desktop_area.h,
+    );
     let selected = rect(
         origin.x + selection.x,
         origin.y + selection.y,
@@ -738,10 +823,13 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
     // receives physical wheel input directly, which is reliable for Chromium
     // and native controls. A full-screen active overlay intercepts the wheel
     // and has to steal focus back after every sample.
+    let background = screen::grab(desktop_area, false)?;
+    let shade = ScrollShade::new(&background, desktop, selected)?;
     let window = Popup::new("NuxShot · 滚动长截图", bounds, WS_EX_NOACTIVATE)?;
     let border = ScrollBorder::new(selected)?;
     let prefs = preferences::current();
-    let hide = unsafe { SetWindowDisplayAffinity(window.0, WDA_EXCLUDEFROMCAPTURE) == 0 }
+    let hide = !shade.excluded_from_capture()
+        || unsafe { SetWindowDisplayAffinity(window.0, WDA_EXCLUDEFROMCAPTURE) == 0 }
         || !border.excluded_from_capture();
     unsafe {
         DwmFlush();
@@ -749,18 +837,24 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
     let mut strip = scroll::Strip::new(screen::grab(area, false)?);
     let first = strip.height();
     let mut frame = preview(&strip, selected, bounds)?;
-    window.show(false);
+    shade.show();
     border.show();
+    window.show(false);
     window.paint(&frame);
     let mut changed = Instant::now();
+    // Sample twice as often as the normal preference when a long screenshot
+    // is active. High-rate wheels can move a page by several hundred pixels
+    // between 80 ms samples, leaving too little overlap for matching.
+    let interval = prefs.scroll_interval.min(40) as u32;
     ensure!(
-        unsafe { SetTimer(window.0, 1, prefs.scroll_interval as u32, None) } != 0,
+        unsafe { SetTimer(window.0, 1, interval, None) } != 0,
         "无法开始采样"
     );
     while let Some(message) = event() {
         match message.message {
             WM_PAINT if message.hwnd == window.0 => window.paint(&frame),
             WM_PAINT if border.paint(message.hwnd) => (),
+            WM_PAINT if shade.paint(message.hwnd) => (),
             WM_RBUTTONDOWN | WM_APP => return Ok(None),
             WM_LBUTTONDOWN => break,
             WM_TIMER if message.hwnd == window.0 && message.wParam == 1 => {
@@ -781,17 +875,26 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
                         DwmFlush();
                     }
                     border.hide();
+                    shade.hide();
                 }
                 let next = screen::grab(area, false)?;
+                let moving = strip.differs(&next);
                 if hide {
-                    window.show(false);
+                    shade.show();
                     border.show();
+                    window.show(false);
                 }
                 if strip.push(next)? {
                     changed = Instant::now();
                     frame = preview(&strip, selected, bounds)?;
                     window.redraw();
                     window.paint(&frame);
+                } else if moving {
+                    // Keep sampling while the page is visibly changing even
+                    // when one frame was too different to match. The next
+                    // frame is now the reference, so fast wheel bursts can
+                    // recover on the following tick instead of timing out.
+                    changed = Instant::now();
                 }
             }
             _ => dispatch(&message),
