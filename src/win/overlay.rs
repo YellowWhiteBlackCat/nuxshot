@@ -629,6 +629,79 @@ fn preview(strip: &scroll::Strip, area: Rect, bounds: Rect) -> Result<Image> {
     Ok(image)
 }
 
+struct ScrollBorder {
+    segments: Vec<(Popup, Image)>,
+}
+
+impl ScrollBorder {
+    fn new(selection: Rect) -> Result<Self> {
+        let thickness = 2.;
+        let inner_height = (selection.h - thickness * 2.).max(1.);
+        let specs = [
+            rect(selection.x, selection.y, selection.w, thickness),
+            rect(
+                selection.x,
+                selection.bottom() - thickness,
+                selection.w,
+                thickness,
+            ),
+            rect(
+                selection.x,
+                selection.y + thickness,
+                thickness,
+                inner_height,
+            ),
+            rect(
+                selection.right() - thickness,
+                selection.y + thickness,
+                thickness,
+                inner_height,
+            ),
+        ];
+        let mut segments = Vec::with_capacity(specs.len());
+        for bounds in specs {
+            let window = Popup::new("NuxShot · 滚动选区", bounds, WS_EX_NOACTIVATE)?;
+            let mut image = Image::new(
+                bounds.w.round().max(1.) as i32,
+                bounds.h.round().max(1.) as i32,
+            )?;
+            let image_bounds = image.bounds();
+            image.canvas().block(image_bounds, 0., 0x51eed1, 1.);
+            segments.push((window, image));
+        }
+        Ok(Self { segments })
+    }
+
+    fn show(&self) {
+        for (window, _) in &self.segments {
+            window.show(false);
+        }
+    }
+
+    fn hide(&self) {
+        for (window, _) in &self.segments {
+            unsafe {
+                ShowWindow(window.0, SW_HIDE);
+            }
+        }
+    }
+
+    fn excluded_from_capture(&self) -> bool {
+        self.segments.iter().all(|(window, _)| unsafe {
+            SetWindowDisplayAffinity(window.0, WDA_EXCLUDEFROMCAPTURE) != 0
+        })
+    }
+
+    fn paint(&self, hwnd: HWND) -> bool {
+        let Some((window, image)) = self.segments.iter().find(|(window, _)| window.0 == hwnd)
+        else {
+            return false;
+        };
+        window.paint(image);
+        true
+    }
+}
+
 pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
     ensure!(
         selection.w >= 90. && selection.h >= 120.,
@@ -666,9 +739,10 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
     // and native controls. A full-screen active overlay intercepts the wheel
     // and has to steal focus back after every sample.
     let window = Popup::new("NuxShot · 滚动长截图", bounds, WS_EX_NOACTIVATE)?;
+    let border = ScrollBorder::new(selected)?;
     let prefs = preferences::current();
-    let hide = scroll::overlaps(bounds, selected)
-        && unsafe { SetWindowDisplayAffinity(window.0, WDA_EXCLUDEFROMCAPTURE) == 0 };
+    let hide = unsafe { SetWindowDisplayAffinity(window.0, WDA_EXCLUDEFROMCAPTURE) == 0 }
+        || !border.excluded_from_capture();
     unsafe {
         DwmFlush();
     }
@@ -676,6 +750,8 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
     let first = strip.height();
     let mut frame = preview(&strip, selected, bounds)?;
     window.show(false);
+    border.show();
+    window.paint(&frame);
     let mut changed = Instant::now();
     ensure!(
         unsafe { SetTimer(window.0, 1, prefs.scroll_interval as u32, None) } != 0,
@@ -684,6 +760,7 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
     while let Some(message) = event() {
         match message.message {
             WM_PAINT if message.hwnd == window.0 => window.paint(&frame),
+            WM_PAINT if border.paint(message.hwnd) => (),
             WM_RBUTTONDOWN | WM_APP => return Ok(None),
             WM_LBUTTONDOWN => break,
             WM_TIMER if message.hwnd == window.0 && message.wParam == 1 => {
@@ -703,15 +780,18 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
                         ShowWindow(window.0, SW_HIDE);
                         DwmFlush();
                     }
+                    border.hide();
                 }
                 let next = screen::grab(area, false)?;
                 if hide {
                     window.show(false);
+                    border.show();
                 }
                 if strip.push(next)? {
                     changed = Instant::now();
                     frame = preview(&strip, selected, bounds)?;
                     window.redraw();
+                    window.paint(&frame);
                 }
             }
             _ => dispatch(&message),
