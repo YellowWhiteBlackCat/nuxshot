@@ -41,18 +41,18 @@ function OcrEditor() {
           <Button
             accessibilityLabel="关闭识别结果"
             disabled={busy()}
-            class="h-10 rounded-lg border border-[#dfe4f2] bg-white px-5 items-center justify-center"
+            class="h-10 w-[88px] shrink-0 rounded-lg border border-[#dfe4f2] bg-white px-5 items-center justify-center"
             onPress={() => finish("close")}
           >
-            <Text class="text-sm font-medium text-[#475569]">关闭</Text>
+            <Text class="text-sm font-medium text-[#475569] whitespace-nowrap">关闭</Text>
           </Button>
           <Button
             accessibilityLabel="复制识别结果"
             disabled={busy()}
-            class="h-10 rounded-lg bg-[#5145ee] px-5 items-center justify-center hover:bg-[#4338ca]"
+            class="h-10 w-[88px] shrink-0 rounded-lg bg-[#5145ee] px-5 items-center justify-center hover:bg-[#4338ca]"
             onPress={() => finish("copy")}
           >
-            <Text class="text-sm font-semibold text-white">复制</Text>
+            <Text class="text-sm font-semibold text-white whitespace-nowrap">复制</Text>
           </Button>
         </View>
       </View>

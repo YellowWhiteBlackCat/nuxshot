@@ -170,6 +170,24 @@ async function enableOcrModel(model: OcrModel) {
   await save();
   ocrModels.set(await api.ocrModels());
 }
+async function selectOcrBackend(value: Preferences["ocr_backend"]) {
+  if (saving() || prefs().ocr_backend === value) return;
+  if (value === "rapidocr") {
+    const model = ocrModels().find((item) => item.id === prefs().ocr_model);
+    if (!model?.installed) {
+      error.set("请先下载并启用一个增强 OCR 模型");
+      return;
+    }
+  }
+  draft.set(updatePreference(draft(), "ocr_backend", value));
+  revision.set(revision() + 1);
+  await save();
+  try {
+    ocrModels.set(await api.ocrModels());
+  } catch (reason: unknown) {
+    error.set(errorText(reason));
+  }
+}
 
 const row =
   "flex-row items-center justify-between gap-3 min-h-[62px] border-b border-[#edf0f6]";
@@ -367,7 +385,7 @@ function Pin() {
             <Button
               accessibilityLabel={text}
               class={chip + (prefs().ocr_backend === value ? " " + active : "")}
-              onPress={() => change("ocr_backend", value as Preferences["ocr_backend"])}
+              onPress={() => selectOcrBackend(value as Preferences["ocr_backend"])}
             ><Text>{text}</Text></Button>
           ))}
         </View>

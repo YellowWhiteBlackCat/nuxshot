@@ -68,6 +68,7 @@ fn start_worker(host: &HostChannel, initial: Settings) {
                 let mut next: Settings = serde_json::from_value(call.data().clone())?;
                 next.normalize()?;
                 next.save()?;
+                crate::preferences::update(next.preferences.clone());
                 Ok(next)
             };
             match save() {

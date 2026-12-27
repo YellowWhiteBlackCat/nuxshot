@@ -616,6 +616,7 @@ pub fn run(services: &PlatformServices, background: bool) -> Result<()> {
                                     serde_json::from_value(call.data().clone())?;
                                 next.normalize()?;
                                 next.save()?;
+                                crate::preferences::update(next.preferences.clone());
                                 settings = next;
                                 Ok(
                                     json!({"settings":settings,"warning":register(services,&settings)}),

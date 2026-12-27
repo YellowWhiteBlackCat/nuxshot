@@ -17,10 +17,10 @@ pub fn success(message: &str) {
     }
 }
 pub fn directory() -> Result<PathBuf> {
-    let configured = &crate::preferences::current().directory;
+    let configured = crate::preferences::current().directory;
     if !configured.as_os_str().is_empty() {
-        std::fs::create_dir_all(configured)?;
-        return Ok(configured.clone());
+        std::fs::create_dir_all(&configured)?;
+        return Ok(configured);
     }
     let dir = crate::platform::host::PlatformServices::linux_shared()
         .and_then(|services| services.paths())

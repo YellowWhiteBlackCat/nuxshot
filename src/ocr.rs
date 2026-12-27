@@ -189,8 +189,10 @@ pub fn recognize(image: &crate::graphics::Image, name: &str) -> Result<String> {
     let mut rgb = image::RgbImage::new(image.w as u32, image.h as u32);
     for (dst, src) in rgb.pixels_mut().zip(image.pixels().chunks_exact(4)) {
         // Both Cairo's ARGB32 memory layout and the Windows drawing buffer are
-        // BGRA on little-endian hosts.
-        *dst = image::Rgb([src[2], src[1], src[0]]);
+        // BGRA on little-endian hosts. RapidOCR's detector is more stable on
+        // grayscale input for colored terminal text and long ASCII hashes.
+        let value = ((src[2] as u32 * 77 + src[1] as u32 * 150 + src[0] as u32 * 29) >> 8) as u8;
+        *dst = image::Rgb([value, value, value]);
     }
     let output = runner.run_image(&rgb).context("RapidOCR 识别失败")?;
     let text = output

@@ -1,6 +1,9 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{OnceLock, RwLock},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -88,12 +91,27 @@ impl Preferences {
     }
 }
 
-// Each capture, pin and OCR command runs in its own process.
-pub fn current() -> &'static Preferences {
-    static PREFS: std::sync::OnceLock<Preferences> = std::sync::OnceLock::new();
+// The Windows control center runs capture commands on worker threads in the
+// same process. Keep a refreshable snapshot so a saved OCR backend takes
+// effect without requiring the control center to restart.
+fn store() -> &'static RwLock<Preferences> {
+    static PREFS: OnceLock<RwLock<Preferences>> = OnceLock::new();
     PREFS.get_or_init(|| {
-        crate::shortcuts::Settings::load()
-            .unwrap_or_default()
-            .preferences
+        RwLock::new(
+            crate::shortcuts::Settings::load()
+                .unwrap_or_default()
+                .preferences,
+        )
     })
+}
+
+pub fn current() -> Preferences {
+    store()
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+pub fn update(preferences: Preferences) {
+    *store().write().unwrap_or_else(|error| error.into_inner()) = preferences;
 }
