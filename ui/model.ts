@@ -19,6 +19,8 @@ export type Preferences = {
   opacity: number;
   zoom: number;
   language: string;
+  ocr_backend: "system" | "rapidocr";
+  ocr_model: string;
   scroll_pause: number;
   scroll_interval: number;
 };

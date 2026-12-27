@@ -559,7 +559,13 @@ pub fn run(services: &PlatformServices, background: bool) -> Result<()> {
     host.set_params(params);
     let (sender, requests) = mpsc::channel::<HostCall>();
     let handle = window as usize;
-    for name in ["save", "launch", "directory"] {
+    for name in [
+        "save",
+        "launch",
+        "directory",
+        "ocrModels",
+        "downloadOcrModel",
+    ] {
         let sender = sender.clone();
         host.handle(name, move |call| {
             if sender.send(call).is_ok() {
@@ -596,6 +602,12 @@ pub fn run(services: &PlatformServices, background: bool) -> Result<()> {
                                 )
                             }
                             "directory" => directory(),
+                            "ocrModels" => crate::ocr::models(),
+                            "downloadOcrModel" => {
+                                let name = call.data().as_str().unwrap_or_default();
+                                crate::ocr::download_serialized(name)?;
+                                crate::ocr::models()
+                            }
                             _ => Ok(Value::Null),
                         }
                     })();

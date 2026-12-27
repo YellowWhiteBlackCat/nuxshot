@@ -82,8 +82,11 @@ pub fn paste() -> Result<Image> {
     Image::from_bytes(pixels.width as i32, pixels.height as i32, &pixels.rgba)
 }
 pub fn ocr(image: &Image) -> Result<String> {
-    if let Some(value) = crate::ocr_backend::try_paddle(image)? {
-        return Ok(value);
+    let preferences = crate::preferences::current();
+    if preferences.ocr_backend == "rapidocr" {
+        if let Ok(value) = crate::ocr::recognize(image, &preferences.ocr_model) {
+            return Ok(value);
+        }
     }
     let file = png(image)?;
     let list = Command::new("tesseract")

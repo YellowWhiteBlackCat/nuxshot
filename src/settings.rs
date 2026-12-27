@@ -105,7 +105,7 @@ fn launch(command: &str) -> Result<()> {
 
 fn actions(host: &HostChannel, window: gtk::Window) {
     let (sender, mut receiver) = mpsc::unbounded();
-    for name in ["launch", "directory"] {
+    for name in ["launch", "directory", "ocrModels", "downloadOcrModel"] {
         let sender = sender.clone();
         host.handle(name, move |call| {
             let _ = sender.unbounded_send(call);
@@ -121,6 +121,24 @@ fn actions(host: &HostChannel, window: gtk::Window) {
                     .ok()
                     .and_then(|file| file.path());
                 call.resolve(json!(path));
+                continue;
+            }
+            if call.name() == "ocrModels" {
+                match crate::ocr::models() {
+                    Ok(value) => call.resolve(value),
+                    Err(error) => call.reject(error.to_string()),
+                }
+                continue;
+            }
+            if call.name() == "downloadOcrModel" {
+                let name = call.data().as_str().unwrap_or_default().to_owned();
+                let result =
+                    gio::spawn_blocking(move || crate::ocr::download_serialized(&name)).await;
+                match result {
+                    Ok(Ok(())) => call.resolve(crate::ocr::models().unwrap_or_else(|_| json!([]))),
+                    Ok(Err(error)) => call.reject(error.to_string()),
+                    Err(_) => call.reject("OCR 模型下载任务失败"),
+                }
                 continue;
             }
             let command = call.data().as_str().unwrap_or_default().to_owned();

@@ -25,6 +25,7 @@ pub fn parameters(
         "logo": logo,
         "tray": tray,
         "platform": crate::platform::current_status(tray),
+        "ocrModels": crate::ocr::models().unwrap_or_else(|_| serde_json::json!([])),
         "version": env!("CARGO_PKG_VERSION")
     })
     .as_object()

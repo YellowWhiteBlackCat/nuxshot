@@ -19,7 +19,7 @@ mod linux_main;
 #[path = "native.rs"]
 mod native;
 #[cfg(any(windows, target_os = "linux"))]
-mod ocr_backend;
+mod ocr;
 #[cfg(target_os = "linux")]
 #[path = "output.rs"]
 mod output;

@@ -13,7 +13,10 @@ type HostApi = {
   save(settings: Settings): Promise<SaveResult>;
   chooseDirectory(): Promise<string | null>;
   launch(command: LaunchCommand): Promise<unknown>;
+  ocrModels(): Promise<OcrModel[]>;
+  downloadOcrModel(model: string): Promise<OcrModel[]>;
 };
+type OcrModel = { id: string; label: string; hint: string; installed: boolean };
 type PlatformStatus = {
   session: string;
   desktop?: string;
@@ -33,6 +36,7 @@ const params = host.params as {
   shortcutWarning?: string;
   platform?: PlatformStatus;
   shortcuts: { label: string; description: string }[];
+  ocrModels?: OcrModel[];
 };
 const platform: PlatformStatus = params.platform ?? {
   session: "未知会话",
@@ -53,6 +57,8 @@ const warning = signal(params.shortcutWarning ?? "");
 const error = signal("");
 const saving = signal(false);
 const busyAction = signal("");
+const ocrModels = signal<OcrModel[]>(params.ocrModels ?? []);
+const downloadingOcr = signal("");
 const names = ["通用", "截图与标注", "贴图与识别", "长截图", "快捷键"];
 const quickActions: { title: string; command: LaunchCommand }[] = [
   { title: "区域截图", command: "capture" },
@@ -75,6 +81,8 @@ const api: HostApi = {
   save: (settings) => host.call("save", settings) as Promise<SaveResult>,
   chooseDirectory: () => host.call("directory") as Promise<string | null>,
   launch: (command) => host.call("launch", command),
+  ocrModels: () => host.call("ocrModels") as Promise<OcrModel[]>,
+  downloadOcrModel: (model) => host.call("downloadOcrModel", model) as Promise<OcrModel[]>,
 };
 host.on("shortcuts", (value: unknown) => {
   warning.set(typeof value === "string" ? value : String(value));
@@ -128,6 +136,18 @@ async function launch(command: LaunchCommand) {
     message.set("操作失败，请稍后重试");
   } finally {
     busyAction.set("");
+  }
+}
+async function downloadOcrModel(model: string) {
+  downloadingOcr.set(model);
+  error.set("");
+  try {
+    ocrModels.set(await api.downloadOcrModel(model));
+    message.set("OCR 模型已下载");
+  } catch (reason: unknown) {
+    error.set(errorText(reason));
+  } finally {
+    downloadingOcr.set("");
   }
 }
 
@@ -317,6 +337,40 @@ function Pin() {
         options={[50, 75, 100, 125, 150]}
         unit="%"
       />
+      <View class={row}>
+        <View class="gap-1 flex-1">
+          <Text class={label}>OCR 引擎</Text>
+          <Text class={quiet}>默认使用系统原生 OCR，增强 OCR 需要先下载模型</Text>
+        </View>
+        <View class="flex-row rounded-xl bg-[#f4f5fa] p-1">
+          {[["system", "系统原生"], ["rapidocr", "增强 OCR"]].map(([value, text]) => (
+            <Button
+              accessibilityLabel={text}
+              class={chip + (prefs().ocr_backend === value ? " " + active : "")}
+              onPress={() => change("ocr_backend", value as Preferences["ocr_backend"])}
+            ><Text>{text}</Text></Button>
+          ))}
+        </View>
+      </View>
+      <View class={card + " gap-2 mt-3"}>
+        <Text class={label}>增强 OCR 模型</Text>
+        <Text class={quiet}>模型使用 RapidOCR 的 ONNX 版本，不需要安装 Python。下载地址已预置为 ModelScope 镜像。</Text>
+        {ocrModels().map((model) => (
+          <View class="flex-row items-center gap-3 py-2 border-b border-[#edf0f6]">
+            <View class="flex-1 gap-1">
+              <Text class={label}>{model.label}</Text>
+              <Text class={quiet}>{model.hint}</Text>
+            </View>
+            <Button
+              accessibilityLabel={"下载 " + model.label}
+              tooltip={<Text>{model.hint}</Text>}
+              disabled={downloadingOcr() !== ""}
+              class={chip + (model.installed ? " bg-[#e8faf2]" : " bg-[#eef0f8]")}
+              onPress={() => { change("ocr_model", model.id); downloadOcrModel(model.id); }}
+            ><Text class={label}>{downloadingOcr() === model.id ? "下载中…" : model.installed ? "已安装" : "下载"}</Text></Button>
+          </View>
+        ))}
+      </View>
       <Choice
         title="贴图不透明度"
         field="opacity"

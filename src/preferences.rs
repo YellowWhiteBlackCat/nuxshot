@@ -19,6 +19,8 @@ pub struct Preferences {
     pub opacity: u8,
     pub zoom: u8,
     pub language: String,
+    pub ocr_backend: String,
+    pub ocr_model: String,
     pub scroll_pause: u64,
     pub scroll_interval: u64,
 }
@@ -40,6 +42,8 @@ impl Default for Preferences {
             opacity: 100,
             zoom: 100,
             language: "auto".into(),
+            ocr_backend: "system".into(),
+            ocr_model: "ppocrv6-small".into(),
             scroll_pause: 3,
             scroll_interval: 80,
         }
@@ -51,6 +55,17 @@ impl Preferences {
         ensure!(
             self.directory.as_os_str().is_empty() || self.directory.is_absolute(),
             "请选择绝对路径"
+        );
+        ensure!(
+            matches!(self.ocr_backend.as_str(), "system" | "rapidocr"),
+            "无效的 OCR 后端"
+        );
+        ensure!(
+            matches!(
+                self.ocr_model.as_str(),
+                "ppocrv5-ch-mobile" | "ppocrv5-ch-server" | "ppocrv6-small" | "ppocrv6-tiny"
+            ),
+            "无效的增强 OCR 模型"
         );
         ensure!(
             (1..=30).contains(&self.delay)

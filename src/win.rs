@@ -52,8 +52,11 @@ pub fn show_error(error: &anyhow::Error) {
 }
 
 fn ocr(image: &Image, language: &str) -> Result<String> {
-    if let Some(value) = crate::ocr_backend::try_paddle(image)? {
-        return Ok(value);
+    let preferences = crate::preferences::current();
+    if preferences.ocr_backend == "rapidocr" {
+        if let Ok(value) = crate::ocr::recognize(image, &preferences.ocr_model) {
+            return Ok(value);
+        }
     }
     let engine = match language {
         "auto" => OcrEngine::TryCreateFromUserProfileLanguages(),
