@@ -13,7 +13,77 @@ use std::time::{Duration, Instant};
 
 // Look for the same content in successive frames. Matching two separated
 // horizontal strips prevents a fixed navigation bar from dictating the offset.
-fn displacement(a: &Image, b: &Image) -> Option<usize> {
+fn shift_score(
+    old: &[u8],
+    new: &[u8],
+    w: usize,
+    h: usize,
+    margin: usize,
+    dy: usize,
+    reverse: bool,
+) -> f64 {
+    let span = h - dy - margin * 2;
+    let mut difference = 0u64;
+    let mut detail = 0u64;
+    for line in 0..32 {
+        let y = margin + line * span / 32;
+        for column in 0..32 {
+            let x = w / 16 + (column * 7 * w / 8) / 32;
+            let i = (y * w + x) * 4;
+            let j = i + dy * w * 4;
+            let prior = i - 4 * w;
+            for k in 0..3 {
+                if reverse {
+                    difference += old[i + k].abs_diff(new[j + k]) as u64;
+                    detail += old[prior + k].abs_diff(old[i + k]) as u64;
+                } else {
+                    difference += old[j + k].abs_diff(new[i + k]) as u64;
+                    detail += new[prior + k].abs_diff(new[i + k]) as u64;
+                }
+            }
+        }
+    }
+    if detail < 450 {
+        f64::INFINITY
+    } else {
+        difference as f64 / detail as f64
+    }
+}
+
+fn best_shift(
+    old: &[u8],
+    new: &[u8],
+    w: usize,
+    h: usize,
+    margin: usize,
+    max: usize,
+    reverse: bool,
+) -> (f64, usize, Vec<f64>) {
+    let mut best = (f64::INFINITY, 0);
+    let mut scores = Vec::with_capacity(max + 1);
+    for dy in 0..=max {
+        let score = shift_score(old, new, w, h, margin, dy, reverse);
+        scores.push(score);
+        if score < best.0 {
+            best = (score, dy);
+        }
+    }
+    (best.0, best.1, scores)
+}
+
+fn valid_shift(cost: f64, offset: usize, scores: &[f64]) -> bool {
+    if offset < 2 || cost > 0.6 {
+        return false;
+    }
+    !scores
+        .iter()
+        .enumerate()
+        .any(|(dy, &score)| dy.abs_diff(offset) > 2 && score <= cost * 1.2 + 0.055)
+}
+
+// Positive values indicate downward page movement. Negative values indicate
+// upward movement, which the long-screenshot accumulator must ignore.
+fn displacement(a: &Image, b: &Image) -> Option<isize> {
     if a.w != b.w || a.h != b.h || a.h < 96 {
         return None;
     }
@@ -22,49 +92,48 @@ fn displacement(a: &Image, b: &Image) -> Option<usize> {
     if old == new {
         return None;
     }
-    let mut best = (f64::INFINITY, 0);
-    let mut scores = Vec::new();
     let margin = h / 12;
-    // Keep searching while there is still a usable overlap. Fast wheel input
-    // can move the page by more than two thirds of the viewport between
-    // samples, which used to make the capture look finished immediately.
-    let max = h.saturating_sub(margin * 2 + 1);
-    for dy in 0..=max {
-        let span = h - dy - margin * 2;
-        let mut difference = 0u64;
-        let mut detail = 0u64;
-        for line in 0..32 {
-            let y = margin + line * span / 32;
-            for column in 0..32 {
-                let x = w / 16 + (column * 7 * w / 8) / 32;
-                let i = (y * w + x) * 4;
-                let j = i + dy * w * 4;
-                let prior = i - 4 * w;
-                for k in 0..3 {
-                    difference += old[j + k].abs_diff(new[i + k]) as u64;
-                    detail += new[prior + k].abs_diff(new[i + k]) as u64;
-                }
-            }
-        }
-        let score = if detail < 450 {
-            f64::INFINITY
-        } else {
-            difference as f64 / detail as f64
-        };
-        scores.push(score);
-        if score < best.0 {
-            best = (score, dy)
-        }
-    }
-    let (cost, offset) = best;
-    if offset < 2 || cost > 0.6 {
+    // Keep a substantial overlap between frames.  Looking at only a handful
+    // of rows makes a repeated avatar, divider, or other UI decoration look
+    // like a valid match and produces a duplicated seam in the result.  The
+    // The minimum is large enough to retain a useful signal on small
+    // selections, while still allowing a fast wheel to move most of a
+    // viewport at once. Keep the absolute floor below the smallest supported
+    // selection height so a normal short scroll still has room to match.
+    let min_overlap = (h / 5).max(48);
+    let max = h.saturating_sub(margin * 2 + min_overlap);
+    if max < 2 {
         return None;
     }
-    let ambiguous = scores
-        .iter()
-        .enumerate()
-        .any(|(dy, &score)| dy.abs_diff(offset) > 2 && score <= cost * 1.2 + 0.055);
-    (!ambiguous).then_some(offset)
+    let (forward_cost, forward_offset, forward_scores) =
+        best_shift(old, new, w, h, margin, max, false);
+    let (reverse_cost, reverse_offset, reverse_scores) =
+        best_shift(old, new, w, h, margin, max, true);
+    let forward = valid_shift(forward_cost, forward_offset, &forward_scores)
+        .then_some((forward_cost, forward_offset));
+    let reverse = valid_shift(reverse_cost, reverse_offset, &reverse_scores)
+        .then_some((reverse_cost, reverse_offset));
+    match (forward, reverse) {
+        (Some((forward_cost, offset)), Some((reverse_cost, reverse_offset))) => {
+            if reverse_cost + 0.055 < forward_cost {
+                Some(-(reverse_offset as isize))
+            } else if forward_cost + 0.055 < reverse_cost {
+                Some(offset as isize)
+            } else {
+                None
+            }
+        }
+        (Some((_, offset)), None) => Some(offset as isize),
+        (None, Some((_, offset))) => Some(-(offset as isize)),
+        (None, None) => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PushResult {
+    Appended,
+    IgnoredUpward,
+    Unmatched,
 }
 
 pub(crate) struct Strip {
@@ -92,7 +161,7 @@ impl Strip {
     pub(crate) fn differs(&self, next: &Image) -> bool {
         self.last.pixels() != next.pixels()
     }
-    pub(crate) fn push(&mut self, next: Image) -> Result<bool> {
+    pub(crate) fn push(&mut self, next: Image) -> Result<PushResult> {
         ensure!(
             next.w == self.last.w && next.h == self.last.h,
             "滚动期间显示比例发生变化"
@@ -102,8 +171,15 @@ impl Strip {
             // than one sampling interval, comparing against an old frame can
             // make the next displacement exceed the match range forever.
             self.last = next;
-            return Ok(false);
+            return Ok(PushResult::Unmatched);
         };
+        // A reverse wheel tick must not become the new stitching anchor. If it
+        // did, the next downward tick would append content already present in
+        // the accumulated image and produce a duplicated seam.
+        if delta < 0 {
+            return Ok(PushResult::IgnoredUpward);
+        }
+        let delta = delta as usize;
         let stride = next.w as usize * 4;
         let h = next.h as usize;
         // Cut inside the overlap, leaving sticky headers and footers at
@@ -117,7 +193,7 @@ impl Strip {
         self.data.truncate(keep);
         self.data.extend_from_slice(&next.pixels()[cut * stride..]);
         self.last = next;
-        Ok(true)
+        Ok(PushResult::Appended)
     }
 }
 
@@ -339,10 +415,13 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
         if hide_during_grab {
             show();
         }
-        if strip.push(next)? {
-            changed = Instant::now();
-            host.send("frame", strip.frame(bounds, prefs.scroll_pause)?)
-                .map_err(anyhow::Error::msg)?;
+        match strip.push(next)? {
+            PushResult::Appended => {
+                changed = Instant::now();
+                host.send("frame", strip.frame(bounds, prefs.scroll_pause)?)
+                    .map_err(anyhow::Error::msg)?;
+            }
+            PushResult::IgnoredUpward | PushResult::Unmatched => {}
         }
     }
     Ok(Some(strip.finish(first)?))
@@ -379,13 +458,94 @@ mod tests {
             Image::from_bytes(w as i32, 240, &data[start * 832..(start + 240) * 832])
         };
         let mut strip = Strip::new(frame(0)?);
-        assert!(!strip.push(frame(0)?)?);
+        assert_eq!(strip.push(frame(0)?)?, PushResult::Unmatched);
         for y in [73, 166, 254, 310] {
-            assert!(strip.push(frame(y)?)?)
+            assert_eq!(strip.push(frame(y)?)?, PushResult::Appended)
         }
         assert_eq!(strip.data, data);
         let mut flat = Strip::new(Image::new(200, 300)?);
-        assert!(!flat.push(Image::new(200, 300)?)?);
+        assert_eq!(flat.push(Image::new(200, 300)?)?, PushResult::Unmatched);
+        Ok(())
+    }
+
+    #[test]
+    fn displacement_rejects_frames_with_only_a_tiny_overlap() -> Result<()> {
+        let w = 128usize;
+        let h = 240usize;
+        let rows = 520usize;
+        let data = (0..rows * w)
+            .flat_map(|i: usize| {
+                let i = i as u32;
+                i.wrapping_mul(1_927_437_351)
+                    .rotate_left(i % 32)
+                    .to_le_bytes()
+            })
+            .collect::<Vec<_>>();
+        let frame = |start: usize| {
+            Image::from_bytes(
+                w as i32,
+                h as i32,
+                &data[start * w * 4..(start + h) * w * 4],
+            )
+        };
+
+        // The old search range accepted this 41-row overlap.  It is too
+        // little information to distinguish real page movement from a
+        // repeated decoration, so it must not extend the output.
+        assert!(displacement(&frame(0)?, &frame(199)?,).is_none());
+
+        let short_height = 120usize;
+        let short_rows = 260usize;
+        let short_data = (0..short_rows * w)
+            .flat_map(|i: usize| {
+                let i = i as u32;
+                i.wrapping_mul(2_431_975_321)
+                    .rotate_left(i % 29)
+                    .to_le_bytes()
+            })
+            .collect::<Vec<_>>();
+        let short_frame = |start: usize| {
+            Image::from_bytes(
+                w as i32,
+                short_height as i32,
+                &short_data[start * w * 4..(start + short_height) * w * 4],
+            )
+        };
+        assert_eq!(displacement(&short_frame(0)?, &short_frame(40)?), Some(40));
+        Ok(())
+    }
+
+    #[test]
+    fn reverse_displacement_is_reported_without_extending_the_strip() -> Result<()> {
+        let w = 208usize;
+        let h = 240usize;
+        let rows = 800usize;
+        let data = (0..rows)
+            .flat_map(|row| {
+                (0..w).flat_map(move |column| {
+                    let value = row
+                        .wrapping_mul(1927437351)
+                        .rotate_left((column % 32) as u32) as u8;
+                    [value, value.wrapping_add(17), value.wrapping_add(43), 255]
+                })
+            })
+            .collect::<Vec<_>>();
+        let frame = |start: usize| {
+            Image::from_bytes(
+                w as i32,
+                h as i32,
+                &data[start * w * 4..(start + h) * w * 4],
+            )
+        };
+        assert_eq!(displacement(&frame(0)?, &frame(73)?), Some(73));
+        assert_eq!(displacement(&frame(73)?, &frame(0)?), Some(-73));
+        let mut strip = Strip::new(frame(0)?);
+        assert_eq!(strip.push(frame(73)?)?, PushResult::Appended);
+        let height = strip.height();
+        assert_eq!(strip.push(frame(0)?)?, PushResult::IgnoredUpward);
+        assert_eq!(strip.height(), height);
+        assert_eq!(strip.push(frame(120)?)?, PushResult::Appended);
+        assert!(strip.height() > height);
         Ok(())
     }
 }

@@ -884,17 +884,25 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
                     border.show();
                     window.show(false);
                 }
-                if strip.push(next)? {
-                    changed = Instant::now();
-                    frame = preview(&strip, selected, bounds)?;
-                    window.redraw();
-                    window.paint(&frame);
-                } else if moving {
-                    // Keep sampling while the page is visibly changing even
-                    // when one frame was too different to match. The next
-                    // frame is now the reference, so fast wheel bursts can
-                    // recover on the following tick instead of timing out.
-                    changed = Instant::now();
+                match strip.push(next)? {
+                    scroll::PushResult::Appended => {
+                        changed = Instant::now();
+                        frame = preview(&strip, selected, bounds)?;
+                        window.redraw();
+                        window.paint(&frame);
+                    }
+                    scroll::PushResult::Unmatched if moving => {
+                        // Keep sampling while the page is visibly changing
+                        // even when one frame was too different to match. The
+                        // next frame is now the reference, so fast wheel
+                        // bursts can recover on the following tick instead of
+                        // timing out.
+                        changed = Instant::now();
+                    }
+                    // A reverse wheel tick is deliberately ignored. In
+                    // particular, it must not keep the capture alive forever
+                    // or alter the accumulated downward-only result.
+                    scroll::PushResult::IgnoredUpward | scroll::PushResult::Unmatched => {}
                 }
             }
             _ => dispatch(&message),
