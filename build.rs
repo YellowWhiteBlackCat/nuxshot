@@ -1,6 +1,7 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=ui/App.tsx");
     println!("cargo:rerun-if-changed=ui/Preview.tsx");
+    println!("cargo:rerun-if-changed=ui/Ocr.tsx");
     println!("cargo:rerun-if-changed=ui/model.ts");
     #[cfg(any(target_os = "linux", windows))]
     build_ui()?;
@@ -18,7 +19,7 @@ fn build_ui() -> Result<(), Box<dyn std::error::Error>> {
     ];
     let out =
         std::path::PathBuf::from(std::env::var_os("OUT_DIR").ok_or("OUT_DIR is not set by Cargo")?);
-    for name in ["App", "Preview"] {
+    for name in ["App", "Preview", "Ocr"] {
         let path = format!("ui/{name}.tsx");
         let bundle = nsh_bundler::bundle(&nsh_bundler::BundleOptions {
             entry: std::path::PathBuf::from(&path),

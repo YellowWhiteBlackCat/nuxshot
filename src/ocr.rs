@@ -6,9 +6,15 @@
 use anyhow::{Context, Result, ensure};
 use rapidocr_core::{
     RapidOcr,
-    model::{ModelCache, ModelDownloadMode, model_set_by_name},
+    model::{ModelAssetSpec, ModelCache, ModelDownloadMode, model_set_by_name},
 };
-use std::{path::PathBuf, sync::Mutex};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 pub const MODEL_NAMES: [&str; 4] = [
     "ppocrv5-ch-mobile",
@@ -58,6 +64,9 @@ pub fn model_status(name: &str) -> Result<bool> {
 }
 
 pub fn models() -> Result<serde_json::Value> {
+    let preferences = crate::shortcuts::Settings::load()
+        .map(|settings| settings.preferences)
+        .unwrap_or_default();
     Ok(serde_json::json!(
         MODEL_NAMES
             .iter()
@@ -66,16 +75,106 @@ pub fn models() -> Result<serde_json::Value> {
                 "label": model_label(name),
                 "hint": model_hint(name),
                 "installed": model_status(name).unwrap_or(false),
+                "enabled": preferences.ocr_backend == "rapidocr" && preferences.ocr_model == *name,
             }))
             .collect::<Vec<_>>()
     ))
 }
 
-pub fn download(name: &str) -> Result<()> {
+fn part_path(path: &Path) -> PathBuf {
+    let mut value = path.as_os_str().to_os_string();
+    value.push(".part");
+    PathBuf::from(value)
+}
+
+fn download_with_progress(name: &str, mut progress: impl FnMut(f32)) -> Result<()> {
     let spec = model_set_by_name(name).context("未知 OCR 模型")?;
-    ModelCache::new(model_root()?)
-        .ensure_model_set(spec, ModelDownloadMode::Missing)
-        .with_context(|| format!("下载 {} 失败", model_label(name)))
+    let cache = ModelCache::new(model_root()?);
+    let missing = cache.missing_assets(spec);
+    if missing.is_empty() {
+        cache
+            .ensure_model_set(spec, ModelDownloadMode::Never)
+            .with_context(|| format!("校验 {} 模型失败", model_label(name)))?;
+        progress(1.0);
+        return Ok(());
+    }
+    fs::create_dir_all(cache.root()).context("创建 OCR 模型目录失败")?;
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("NuxShot RapidOCR model downloader")
+        .build()
+        .context("创建 OCR 模型下载器失败")?;
+    let count = missing.len() as f32;
+    for (index, asset) in missing.into_iter().enumerate() {
+        download_asset(
+            &client,
+            cache.asset_path(asset),
+            asset,
+            index as f32 / count,
+            1.0 / count,
+            &mut progress,
+        )
+        .with_context(|| format!("下载 {} 失败", asset.name))?;
+    }
+    cache
+        .ensure_model_set(spec, ModelDownloadMode::Never)
+        .with_context(|| format!("校验 {} 模型失败", model_label(name)))?;
+    progress(1.0);
+    Ok(())
+}
+
+fn download_asset(
+    client: &reqwest::blocking::Client,
+    path: PathBuf,
+    asset: ModelAssetSpec,
+    base: f32,
+    weight: f32,
+    progress: &mut impl FnMut(f32),
+) -> Result<()> {
+    let part = part_path(&path);
+    let _ = fs::remove_file(&part);
+    let result = (|| -> Result<()> {
+        let mut response = client
+            .get(asset.url)
+            .send()
+            .with_context(|| format!("请求 {} 失败", asset.url))?
+            .error_for_status()
+            .with_context(|| format!("下载地址返回错误 {}", asset.url))?;
+        let total = response.content_length();
+        let mut file = fs::File::create(&part).context("创建临时模型文件失败")?;
+        let mut hasher = Sha256::new();
+        let mut read_total = 0_u64;
+        let mut buffer = [0_u8; 64 * 1024];
+        loop {
+            let read = response.read(&mut buffer).context("读取模型下载内容失败")?;
+            if read == 0 {
+                break;
+            }
+            file.write_all(&buffer[..read])
+                .context("写入临时模型文件失败")?;
+            hasher.update(&buffer[..read]);
+            read_total += read as u64;
+            if let Some(total) = total.filter(|total| *total > 0) {
+                progress((base + weight * (read_total as f32 / total as f32)).min(1.0));
+            }
+        }
+        file.flush().context("刷新模型文件失败")?;
+        file.sync_all().context("同步模型文件失败")?;
+        if let Some(expected) = asset.sha256 {
+            let actual = format!("{:x}", hasher.finalize());
+            ensure!(
+                actual == expected,
+                "模型校验失败，期望 {expected}，实际 {actual}"
+            );
+        }
+        drop(file);
+        fs::rename(&part, &path).context("安装模型文件失败")?;
+        progress((base + weight).min(1.0));
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    result
 }
 
 pub fn recognize(image: &crate::graphics::Image, name: &str) -> Result<String> {
@@ -106,7 +205,8 @@ pub fn recognize(image: &crate::graphics::Image, name: &str) -> Result<String> {
 
 static DOWNLOAD_LOCK: Mutex<()> = Mutex::new(());
 
-pub fn download_serialized(name: &str) -> Result<()> {
+pub fn download_serialized_with_progress(name: &str, mut progress: impl FnMut(f32)) -> Result<()> {
     let _guard = DOWNLOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    download(name)
+    progress(0.0);
+    download_with_progress(name, &mut progress)
 }

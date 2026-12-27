@@ -3,6 +3,7 @@ use nsh_engine::{App, Bundle, Policy};
 use serde_json::{Value, json};
 
 pub const UI: &str = include_str!(concat!(env!("OUT_DIR"), "/App.js"));
+pub const OCR_UI: &str = include_str!(concat!(env!("OUT_DIR"), "/Ocr.js"));
 
 pub fn controls() -> nsh_core::element::Registry {
     nsh_base::registry_of([

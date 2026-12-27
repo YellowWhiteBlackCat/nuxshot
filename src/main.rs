@@ -20,6 +20,8 @@ mod linux_main;
 mod native;
 #[cfg(any(windows, target_os = "linux"))]
 mod ocr;
+#[cfg(any(windows, target_os = "linux"))]
+mod ocr_editor;
 #[cfg(target_os = "linux")]
 #[path = "output.rs"]
 mod output;

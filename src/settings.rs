@@ -132,8 +132,16 @@ fn actions(host: &HostChannel, window: gtk::Window) {
             }
             if call.name() == "downloadOcrModel" {
                 let name = call.data().as_str().unwrap_or_default().to_owned();
-                let result =
-                    gio::spawn_blocking(move || crate::ocr::download_serialized(&name)).await;
+                let progress_host = host.clone();
+                let result = gio::spawn_blocking(move || {
+                    crate::ocr::download_serialized_with_progress(&name, |progress| {
+                        let _ = progress_host.send(
+                            "ocrDownload",
+                            json!({"id": name.clone(), "progress": progress}),
+                        );
+                    })
+                })
+                .await;
                 match result {
                     Ok(Ok(())) => call.resolve(crate::ocr::models().unwrap_or_else(|_| json!([]))),
                     Ok(Err(error)) => call.reject(error.to_string()),

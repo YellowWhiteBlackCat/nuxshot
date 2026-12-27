@@ -16,7 +16,7 @@ type HostApi = {
   ocrModels(): Promise<OcrModel[]>;
   downloadOcrModel(model: string): Promise<OcrModel[]>;
 };
-type OcrModel = { id: string; label: string; hint: string; installed: boolean };
+type OcrModel = { id: string; label: string; hint: string; installed: boolean; enabled: boolean };
 type PlatformStatus = {
   session: string;
   desktop?: string;
@@ -59,6 +59,7 @@ const saving = signal(false);
 const busyAction = signal("");
 const ocrModels = signal<OcrModel[]>(params.ocrModels ?? []);
 const downloadingOcr = signal("");
+const ocrProgress = signal(0);
 const names = ["通用", "截图与标注", "贴图与识别", "长截图", "快捷键"];
 const quickActions: { title: string; command: LaunchCommand }[] = [
   { title: "区域截图", command: "capture" },
@@ -86,6 +87,11 @@ const api: HostApi = {
 };
 host.on("shortcuts", (value: unknown) => {
   warning.set(typeof value === "string" ? value : String(value));
+});
+host.on("ocrDownload", (value: unknown) => {
+  if (!value || typeof value !== "object") return;
+  const progress = Number((value as { progress?: number }).progress);
+  if (Number.isFinite(progress)) ocrProgress.set(Math.max(0, Math.min(1, progress)));
 });
 
 function change<K extends keyof Preferences>(key: K, value: Preferences[K]) {
@@ -140,15 +146,29 @@ async function launch(command: LaunchCommand) {
 }
 async function downloadOcrModel(model: string) {
   downloadingOcr.set(model);
+  ocrProgress.set(0);
   error.set("");
   try {
     ocrModels.set(await api.downloadOcrModel(model));
-    message.set("OCR 模型已下载");
+    ocrProgress.set(1);
+    message.set("OCR 模型已下载，请点击启用");
   } catch (reason: unknown) {
     error.set(errorText(reason));
   } finally {
     downloadingOcr.set("");
   }
+}
+async function enableOcrModel(model: OcrModel) {
+  if (!model.installed || saving()) return;
+  const next = updatePreference(
+    updatePreference(draft(), "ocr_backend", "rapidocr"),
+    "ocr_model",
+    model.id,
+  );
+  draft.set(next);
+  revision.set(revision() + 1);
+  await save();
+  ocrModels.set(await api.ocrModels());
 }
 
 const row =
@@ -360,14 +380,31 @@ function Pin() {
             <View class="flex-1 gap-1">
               <Text class={label}>{model.label}</Text>
               <Text class={quiet}>{model.hint}</Text>
+              {downloadingOcr() === model.id ? (
+                <View class="h-1.5 w-full rounded-full bg-[#e6e9f2] overflow-hidden">
+                  <View
+                    class="h-full rounded-full bg-[#5145ee]"
+                    style={{ width: Math.max(8, ocrProgress() * 100) + "%" }}
+                  />
+                </View>
+              ) : null}
             </View>
-            <Button
-              accessibilityLabel={"下载 " + model.label}
-              tooltip={<Text>{model.hint}</Text>}
-              disabled={downloadingOcr() !== ""}
-              class={chip + (model.installed ? " bg-[#e8faf2]" : " bg-[#eef0f8]")}
-              onPress={() => { change("ocr_model", model.id); downloadOcrModel(model.id); }}
-            ><Text class={label}>{downloadingOcr() === model.id ? "下载中…" : model.installed ? "已安装" : "下载"}</Text></Button>
+            <View class="items-end gap-1">
+              <Button
+                accessibilityLabel={(model.enabled ? "已启用 " : "启用 ") + model.label}
+                disabled={!model.installed || model.enabled || downloadingOcr() !== ""}
+                class={chip + (model.enabled ? " bg-[#e8faf2]" : " bg-[#eef0f8]")}
+                onPress={() => enableOcrModel(model)}
+              ><Text class={label}>{model.enabled ? "已启用" : "启用"}</Text></Button>
+              {!model.installed ? (
+                <Button
+                  accessibilityLabel={"下载 " + model.label}
+                  disabled={downloadingOcr() !== ""}
+                  class={chip + " bg-[#eef0f8]"}
+                  onPress={() => downloadOcrModel(model.id)}
+                ><Text class={label}>{downloadingOcr() === model.id ? "下载中…" : "下载"}</Text></Button>
+              ) : null}
+            </View>
           </View>
         ))}
       </View>

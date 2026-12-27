@@ -589,6 +589,26 @@ pub fn run(services: &PlatformServices, background: bool) -> Result<()> {
         let action = match message.message {
             REQUEST if message.hwnd == window => {
                 while let Ok(call) = requests.try_recv() {
+                    if call.name() == "downloadOcrModel" {
+                        let name = call.data().as_str().unwrap_or_default().to_owned();
+                        let progress_host = host.clone();
+                        std::thread::spawn(move || {
+                            let result =
+                                crate::ocr::download_serialized_with_progress(&name, |progress| {
+                                    let _ = progress_host.send(
+                                        "ocrDownload",
+                                        json!({"id": name.clone(), "progress": progress}),
+                                    );
+                                });
+                            match result {
+                                Ok(()) => {
+                                    call.resolve(crate::ocr::models().unwrap_or_else(|_| json!([])))
+                                }
+                                Err(error) => call.reject(error.to_string()),
+                            }
+                        });
+                        continue;
+                    }
                     let result = (|| -> Result<Value> {
                         match call.name() {
                             "save" => {
@@ -603,11 +623,6 @@ pub fn run(services: &PlatformServices, background: bool) -> Result<()> {
                             }
                             "directory" => directory(),
                             "ocrModels" => crate::ocr::models(),
-                            "downloadOcrModel" => {
-                                let name = call.data().as_str().unwrap_or_default();
-                                crate::ocr::download_serialized(name)?;
-                                crate::ocr::models()
-                            }
                             _ => Ok(Value::Null),
                         }
                     })();
