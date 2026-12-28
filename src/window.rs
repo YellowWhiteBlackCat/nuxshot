@@ -133,39 +133,8 @@ extern "C" fn draw(_: Raw, cr: Raw, w: i32, h: i32, data: Raw) {
         c.rounded(rect(0.5, 0.5, w as f64 - 1., h as f64 - 1.), 0.);
         c.stroke(1.);
     } else if s.role == Role::Progress {
-        let bounds = rect(0., 0., w as f64, h as f64);
-        c.clear(bounds);
         if let Some(selection) = s.selection {
-            let draw_backdrop = |area: Rect| {
-                if area.w > 0. && area.h > 0. {
-                    c.save();
-                    c.clip(area);
-                    c.image(
-                        &e.image,
-                        0.,
-                        0.,
-                        w as f64 / e.image.w.max(1) as f64,
-                        h as f64 / e.image.h.max(1) as f64,
-                    );
-                    c.restore();
-                }
-            };
-            // Keep the selected page clear so the user can see where the
-            // scroll input is landing while the rest of the desktop is dimmed.
-            draw_backdrop(rect(bounds.x, bounds.y, bounds.w, selection.y));
-            draw_backdrop(rect(
-                bounds.x,
-                selection.bottom(),
-                bounds.w,
-                bounds.bottom() - selection.bottom(),
-            ));
-            draw_backdrop(rect(bounds.x, selection.y, selection.x, selection.h));
-            draw_backdrop(rect(
-                selection.right(),
-                selection.y,
-                bounds.right() - selection.right(),
-                selection.h,
-            ));
+            let bounds = rect(0., 0., w as f64, h as f64);
             let shade = |area: Rect| {
                 if area.w > 0. && area.h > 0. {
                     c.block(area, 0., 0x06101e, 0.44);
@@ -188,14 +157,6 @@ extern "C" fn draw(_: Raw, cr: Raw, w: i32, h: i32, data: Raw) {
             c.color(0x51eed1, 1.);
             c.rounded(selection.inset(-0.7), 0.);
             c.stroke(1.4);
-        } else {
-            c.image(
-                &e.image,
-                0.,
-                0.,
-                w as f64 / e.image.w.max(1) as f64,
-                h as f64 / e.image.h.max(1) as f64,
-            );
         }
     } else if matches!(s.role, Role::Capture | Role::Edit) {
         c.scale(w as f64 / e.bounds.w, h as f64 / e.bounds.h);
@@ -360,7 +321,7 @@ impl Window {
                             as i32,
                     )
                 }
-            } else if role == Role::Capture || role == Role::Progress {
+            } else if role == Role::Capture {
                 gtk_window_fullscreen_on_monitor(win, screen.monitor)
             }
             let area = gtk_drawing_area_new();
@@ -371,18 +332,27 @@ impl Window {
             );
             gtk_drawing_area_set_draw_func(area, draw, data, null_mut());
             let overlay = gtk_overlay_new();
-            let background = matches!(role, Role::Capture | Role::Edit | Role::Pin)
-                .then(|| crate::native::Background::new(&state.editor.borrow().image));
+            let background = matches!(
+                role,
+                Role::Capture | Role::Edit | Role::Pin | Role::Progress
+            )
+            .then(|| crate::native::Background::new(&state.editor.borrow().image));
             if role == Role::Progress {
                 if let Some(widget) = preview {
                     gtk_widget_set_halign(widget, 1);
                     gtk_widget_set_valign(widget, 1);
                 }
-            }
-            if role == Role::Progress {
-                gtk_overlay_set_child(overlay, area);
-                if let Some(widget) = preview {
-                    gtk_overlay_add_overlay(overlay, widget);
+                if let Some(host) = background.as_ref() {
+                    gtk_overlay_set_child(overlay, host.widget());
+                    gtk_overlay_add_overlay(overlay, area);
+                    if let Some(widget) = preview {
+                        gtk_overlay_add_overlay(overlay, widget);
+                    }
+                } else {
+                    gtk_overlay_set_child(overlay, area);
+                    if let Some(widget) = preview {
+                        gtk_overlay_add_overlay(overlay, widget);
+                    }
                 }
             } else if let Some(widget) =
                 preview.or_else(|| background.as_ref().map(|host| host.widget()))
@@ -393,7 +363,7 @@ impl Window {
                 gtk_overlay_set_child(overlay, area);
             }
             gtk_window_set_child(win, overlay);
-            let toolbar = (!pin).then(crate::native::Toolbar::new);
+            let toolbar = (role != Role::Progress && !pin).then(crate::native::Toolbar::new);
             if let Some(bar) = &toolbar {
                 gtk_overlay_add_overlay(overlay, bar.widget());
                 let hover = gtk_event_controller_motion_new();
@@ -420,8 +390,8 @@ impl Window {
             bind(gesture, c"pressed", press as *const ());
             bind(gesture, c"released", release as *const ());
             if role == Role::Progress {
-                // Capture at the window level so clicks over the preview card
-                // reach the full-screen confirmation surface as well.
+                // Capture clicks over the preview card at the window
+                // level while leaving the card itself visually on top.
                 gtk_event_controller_set_propagation_phase(gesture, 1);
                 gtk_widget_add_controller(win, gesture);
             } else {
@@ -433,9 +403,8 @@ impl Window {
             let scroll = gtk_event_controller_scroll_new(1 | 4);
             bind(scroll, c"scroll", wheel as *const ());
             if role == Role::Progress {
-                // The preview card is a child overlay. Attach the controller
-                // to the full window so wheel input over the card still
-                // reaches the underlying page being captured.
+                // The full overlay is hidden briefly after a wheel event so
+                // the physical wheel stream reaches the page below it.
                 gtk_event_controller_set_propagation_phase(scroll, 1);
                 gtk_widget_add_controller(win, scroll);
             } else {
@@ -531,28 +500,6 @@ impl Window {
     }
     pub fn hide(&self) {
         unsafe { gtk_widget_set_visible(self.win, 0) }
-    }
-    pub fn set_input_region(&self, region: Option<Rect>) {
-        if self.state.role != Role::Progress {
-            return;
-        }
-        let window =
-            unsafe { from_glib_borrow::<_, gtk::Window>(self.win.cast::<gtk::ffi::GtkWindow>()) };
-        let Some(surface) = window.surface() else {
-            return;
-        };
-        match region {
-            Some(area) => {
-                let rect = gtk::cairo::RectangleInt::new(
-                    area.x.round() as i32,
-                    area.y.round() as i32,
-                    area.w.ceil().max(1.) as i32,
-                    area.h.ceil().max(1.) as i32,
-                );
-                surface.set_input_region(Some(&gtk::cairo::Region::create_rectangle(&rect)));
-            }
-            None => surface.set_input_region(None),
-        }
     }
     pub fn redraw(&self) {
         unsafe { gtk_widget_queue_draw(self.area) }

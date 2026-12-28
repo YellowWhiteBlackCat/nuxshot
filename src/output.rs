@@ -51,11 +51,11 @@ pub fn copy(image: &Image) -> Result<()> {
     crate::platform::host::PlatformServices::linux_shared()
         .map_err(|error| anyhow::anyhow!(error.to_string()))?
         .write_clipboard_image(
-            &crate::platform::core::PixelBuffer::new(
-                image.w as u32,
-                image.h as u32,
-                image.pixels().to_vec(),
-            )
+            &crate::platform::core::PixelBuffer::new(image.w as u32, image.h as u32, {
+                let mut rgba = image.pixels().to_vec();
+                crate::platform::image::bgra_to_rgba(&mut rgba);
+                rgba
+            })
             .map_err(|error| anyhow::anyhow!(error.to_string()))?,
         )
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
@@ -77,7 +77,7 @@ pub fn paste() -> Result<Image> {
         .read_clipboard_image()
         .map_err(|error| anyhow::anyhow!(error.to_string()))?
         .context("剪贴板里没有 PNG 图像")?;
-    Image::from_bytes(pixels.width as i32, pixels.height as i32, &pixels.rgba)
+    Image::from_rgba(pixels.width as i32, pixels.height as i32, &pixels.rgba)
 }
 pub fn ocr(image: &Image) -> Result<String> {
     let preferences = crate::preferences::current();

@@ -39,7 +39,7 @@ fn capture_editor_frames(screens: &[Screen]) -> Result<Vec<Image>> {
         )?
         .into_iter()
         .map(|frame| {
-            Image::from_bytes(
+            Image::from_rgba(
                 frame.pixels.width as i32,
                 frame.pixels.height as i32,
                 &frame.pixels.rgba,
@@ -225,7 +225,7 @@ fn capture_ui(screens: &[Screen], initial: Option<Image>) -> Result<()> {
 }
 
 fn contract_frame_image(frame: platform::core::CapturedFrame) -> Result<Image> {
-    Image::from_bytes(
+    Image::from_rgba(
         frame.pixels.width as i32,
         frame.pixels.height as i32,
         &frame.pixels.rgba,

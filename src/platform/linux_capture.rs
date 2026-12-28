@@ -158,7 +158,9 @@ fn frame(
     scale: f64,
     source: &str,
 ) -> Result<CapturedFrame, PlatformError> {
-    let pixels = PixelBuffer::new(image.w as u32, image.h as u32, image.pixels().to_vec())?;
+    let mut rgba = image.pixels().to_vec();
+    super::image::bgra_to_rgba(&mut rgba);
+    let pixels = PixelBuffer::new(image.w as u32, image.h as u32, rgba)?;
     Ok(CapturedFrame {
         pixels,
         origin,

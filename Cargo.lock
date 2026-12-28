@@ -3593,7 +3593,7 @@ dependencies = [
 
 [[package]]
 name = "nuxshot"
-version = "0.6.13"
+version = "0.6.24"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

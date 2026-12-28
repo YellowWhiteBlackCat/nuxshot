@@ -261,43 +261,12 @@ function Choice(props: {
 }
 function PlatformCard() {
   return (
-    <View class={card + " gap-3 mb-4"}>
-      <View class="flex-row items-center justify-between">
-        <View class="gap-1">
-          <Text class="text-sm font-semibold text-[#202943]">当前桌面后端</Text>
-        </View>
-        <View class="rounded-full bg-[#e7e7ff] px-3 py-1">
-          <Text class="text-xs font-semibold text-[#4338ca]">
-            {platform.session}
-          </Text>
-        </View>
-      </View>
-      {platform.capture_backend ? (
-        <View class="rounded-lg bg-[#f3f4ff] px-3 py-2">
-          <Text class="text-xs text-[#4338ca]">
-            {"实际截图后端 · " + platform.capture_backend}
-          </Text>
-        </View>
-      ) : null}
-      <View class="flex-row gap-4">
-        <View class="flex-1 gap-1">
-          <Text class="text-xs uppercase text-[#94a3b8]">截图</Text>
-          <Text class="text-xs text-[#475569]">{platform.capture}</Text>
-        </View>
-        <View class="flex-1 gap-1">
-          <Text class="text-xs uppercase text-[#94a3b8]">快捷键</Text>
-          <Text class="text-xs text-[#475569]">{platform.shortcuts}</Text>
-        </View>
-      </View>
-      <View class="flex-row gap-4">
-        <View class="flex-1 gap-1">
-          <Text class="text-xs uppercase text-[#94a3b8]">托盘</Text>
-          <Text class="text-xs text-[#475569]">{platform.tray}</Text>
-        </View>
-        <View class="flex-1 gap-1">
-          <Text class="text-xs uppercase text-[#94a3b8]">架构</Text>
-          <Text class="text-xs text-[#475569]">{platform.architecture}</Text>
-        </View>
+    <View class={card + " gap-2 mb-4"}>
+      <Text class="text-sm font-semibold text-[#202943]">当前桌面后端</Text>
+      <View class="rounded-lg bg-[#f3f4ff] px-3 py-2">
+        <Text class="text-xs font-semibold text-[#4338ca]">
+          {platform.capture_backend || "未检测到"}
+        </Text>
       </View>
     </View>
   );

@@ -236,7 +236,9 @@ pub(crate) fn overlaps(a: Rect, b: Rect) -> bool {
 }
 
 impl Strip {
-    // Sample only the visible tail. Memory and work stay bounded as the strip grows.
+    // Show the visible tail of the stitched strip. This is the part that
+    // corresponds to the page currently under the selection and was the
+    // behavior used by the earlier scroll-capture implementation.
     pub(crate) fn thumbnail(&self, width: usize, height: usize) -> Vec<u8> {
         let stride = self.last.w as usize;
         let rows = self.height();
@@ -321,7 +323,7 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
             )
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
         let source = frame.source.clone();
-        let image = Image::from_bytes(
+        let image = Image::from_rgba(
             frame.pixels.width as i32,
             frame.pixels.height as i32,
             &frame.pixels.rgba,
@@ -339,7 +341,7 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
             &mut selected_provider,
         )
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    let background = Image::from_bytes(
+    let background = Image::from_rgba(
         background_frame.pixels.width as i32,
         background_frame.pixels.height as i32,
         &background_frame.pixels.rgba,
@@ -354,10 +356,11 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
     use nsh_platform_linux::gtk4::glib::object::ObjectType;
     let prefs = crate::preferences::current();
     let bounds = preview_bounds(s.bounds, r);
-    // Keep the overlay on the captured monitor so the dimmed context and
-    // selection frame remain visible while scrolling. Its input region is
-    // narrowed to the preview card while the page receives wheel events.
+    // Reuse the normal screenshot background for the full-screen scroll
+    // context. Hide this visual/input layer briefly after each wheel event so
+    // the page below receives the physical wheel stream.
     let display = s;
+    let hide_during_grab = true;
     let view = crate::native::app_view();
     let host = view.host();
     let frame = strip.frame(bounds, prefs.scroll_pause)?;
@@ -380,14 +383,8 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
         )
     };
     show();
-    // Keep the full overlay interactive until the first wheel event. Once a
-    // wheel arrives, the preview card remains interactive while the selected
-    // page area becomes input-transparent for the next physical wheel ticks.
-    window::step(false);
-    win.set_input_region(None);
     let start = Instant::now();
     let mut changed = start;
-    let mut sampling_started = false;
     let mut appended = false;
     while start.elapsed() < Duration::from_secs(120) {
         for _ in 0..32 {
@@ -395,10 +392,6 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
                 break;
             }
         }
-        // A touchpad can enqueue several wheel notifications before the GTK
-        // loop gets a chance to sample.  Drain the queue first and perform
-        // one passthrough interval after terminal events have been handled.
-        let mut wheel_seen = false;
         while let Some(event) = win.next() {
             match event {
                 Event::Press(..) | Event::Key(0xff0d, ..) => {
@@ -410,28 +403,22 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
                 }
                 Event::Close | Event::Right | Event::Key(0xff1b, ..) => return Ok(None),
                 Event::Wheel(..) => {
-                    // The full-screen layer receives the first wheel tick.
-                    // Defer the input-region switch until the queue is
-                    // drained so a burst of touchpad ticks causes one
-                    // passthrough interval. This also lets a queued click or
-                    // cancel take effect without waiting behind the delay.
-                    wheel_seen = true;
+                    // Hide the full context long enough for subsequent
+                    // physical wheel ticks to reach the page below it.
+                    win.hide();
+                    let passthrough = prefs.scroll_interval.saturating_mul(3).clamp(240, 500);
+                    pump_for(Duration::from_millis(passthrough));
+                    show();
                 }
                 _ => (),
             }
         }
-        if wheel_seen && !sampling_started {
-            win.set_input_region(Some(rect(bounds.x, bounds.y, bounds.w, bounds.h)));
-            changed = Instant::now();
-            let passthrough = prefs.scroll_interval.saturating_mul(3).clamp(240, 500);
-            pump_for(Duration::from_millis(passthrough));
-            sampling_started = true;
-        }
-        // A first wheel tick can be consumed by the overlay before the page
-        // receives any input. Keep the preview alive until at least one frame
-        // was stitched, so a slow or initially stationary page does not look
-        // like a crash after the no-progress timeout.
-        if appended && changed.elapsed() >= Duration::from_secs(prefs.scroll_pause) {
+        let timeout = if appended {
+            prefs.scroll_pause
+        } else {
+            8.max(prefs.scroll_pause)
+        };
+        if changed.elapsed() >= Duration::from_secs(timeout) {
             break;
         }
         pump_for(Duration::from_millis(prefs.scroll_interval));
@@ -440,17 +427,24 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
         {
             break;
         }
-        if !sampling_started {
-            continue;
+        if hide_during_grab {
+            win.hide();
+            pump_for(Duration::from_millis(60));
         }
         let (next, source) = match grab(&mut selected_provider) {
             Ok(next) => next,
             Err(error) => {
                 eprintln!("[scroll] sample capture failed: {error:#}");
                 changed = Instant::now();
+                if hide_during_grab {
+                    show();
+                }
                 continue;
             }
         };
+        if hide_during_grab {
+            show();
+        }
         let moving = strip.differs(&next);
         let pushed = strip.push(next);
         match pushed {

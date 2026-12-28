@@ -1,6 +1,6 @@
 [package]
 name = "nuxshot"
-version = "0.6.13"
+version = "0.6.24"
 license = "LicenseRef-MITNC-1.1"
 edition = "2024"
 publish = false

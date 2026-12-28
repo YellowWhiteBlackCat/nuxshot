@@ -80,4 +80,12 @@ mod tests {
         assert_eq!(image.rgb(pt(245., 50.)), 0x22ddaa);
         Ok(())
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rgba_capture_pixels_are_converted_to_cairo_order() -> Result<()> {
+        let image = Image::from_rgba(1, 1, &[1, 2, 3, 255])?;
+        assert_eq!(image.pixels(), &[3, 2, 1, 255]);
+        Ok(())
+    }
 }

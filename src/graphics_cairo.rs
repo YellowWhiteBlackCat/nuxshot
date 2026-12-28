@@ -26,7 +26,6 @@ unsafe extern "C" {
     fn cairo_save(c: Raw);
     fn cairo_restore(c: Raw);
     fn cairo_set_source_rgba(c: Raw, r: f64, g: f64, b: f64, a: f64);
-    fn cairo_set_operator(c: Raw, op: i32);
     fn cairo_set_source_surface(c: Raw, s: Raw, x: f64, y: f64);
     fn cairo_get_source(c: Raw) -> Raw;
     fn cairo_pattern_set_filter(p: Raw, filter: i32);
@@ -121,6 +120,20 @@ impl Image {
         }
         Ok(image)
     }
+    /// Convert the platform contract's RGBA pixels to Cairo's native
+    /// premultiplied BGRA layout. Capture providers and PNG codecs expose
+    /// RGBA, while the editor surface stores BGRA on little-endian Linux.
+    pub fn from_rgba(w: i32, h: i32, bytes: &[u8]) -> Result<Self> {
+        ensure!(
+            bytes.len() == (w.max(0) as usize) * (h.max(0) as usize) * 4,
+            "像素数据长度错误"
+        );
+        let mut bgra = bytes.to_vec();
+        for pixel in bgra.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        Self::from_bytes(w, h, &bgra)
+    }
     pub fn bounds(&self) -> Rect {
         rect(0., 0., self.w as f64, self.h as f64)
     }
@@ -192,20 +205,6 @@ impl Canvas<'_> {
             cairo_rectangle(self.0, r.x, r.y, r.w, r.h);
             cairo_clip(self.0)
         }
-    }
-    pub fn clear(&self, r: Rect) {
-        if r.w <= 0. || r.h <= 0. {
-            return;
-        }
-        self.save();
-        unsafe {
-            // Cairo operator CLEAR is zero. Clearing the selected area keeps
-            // the live desktop visible through the Linux progress overlay.
-            cairo_set_operator(self.0, 0);
-            cairo_rectangle(self.0, r.x, r.y, r.w, r.h);
-            cairo_fill(self.0);
-        }
-        self.restore();
     }
     pub fn fill(&self) {
         unsafe { cairo_fill(self.0) }
