@@ -1,8 +1,8 @@
 //! xdg-desktop-portal Screenshot provider.
 //!
 //! The portal owns compositor-sensitive selection. Desktop captures are
-//! non-interactive; window and region requests explicitly enter the portal's
-//! interactive chooser instead of inspecting compositor surfaces in-process.
+//! non-interactive; window requests explicitly enter the portal's interactive
+//! chooser, while region requests crop a non-interactive desktop capture.
 
 use super::{
     core::{CaptureRequest, CaptureTarget, CapturedFrame, DisplayInfo, PlatformError, Point},
@@ -161,6 +161,57 @@ impl PortalCapture {
             source: "linux-portal/display".into(),
         })
     }
+
+    fn crop_area(
+        frame: CapturedFrame,
+        area: super::core::Rect,
+        displays: &[DisplayInfo],
+    ) -> Result<CapturedFrame, PlatformError> {
+        if area.w <= 0. || area.h <= 0. {
+            return Err(PlatformError::InvalidData("区域尺寸无效"));
+        }
+        let left = displays
+            .iter()
+            .map(|item| item.bounds.x)
+            .fold(f64::INFINITY, f64::min);
+        let top = displays
+            .iter()
+            .map(|item| item.bounds.y)
+            .fold(f64::INFINITY, f64::min);
+        let width = displays
+            .iter()
+            .map(|item| item.bounds.right() - left)
+            .fold(0., f64::max);
+        let height = displays
+            .iter()
+            .map(|item| item.bounds.bottom() - top)
+            .fold(0., f64::max);
+        if width <= 0. || height <= 0. {
+            return Err(PlatformError::InvalidData("显示器布局无效"));
+        }
+        let scale_x = frame.pixels.width as f64 / width;
+        let scale_y = frame.pixels.height as f64 / height;
+        let x = ((area.x - left) * scale_x).round().max(0.) as u32;
+        let y = ((area.y - top) * scale_y).round().max(0.) as u32;
+        let right = ((area.right() - left) * scale_x)
+            .round()
+            .min(frame.pixels.width as f64) as u32;
+        let bottom = ((area.bottom() - top) * scale_y)
+            .round()
+            .min(frame.pixels.height as f64) as u32;
+        let pixels = frame
+            .pixels
+            .crop(x, y, right.saturating_sub(x), bottom.saturating_sub(y))?;
+        Ok(CapturedFrame {
+            pixels,
+            origin: Point {
+                x: area.x,
+                y: area.y,
+            },
+            scale: scale_x,
+            source: "linux-portal/area".into(),
+        })
+    }
 }
 
 impl CaptureProvider for PortalCapture {
@@ -178,7 +229,10 @@ impl CaptureProvider for PortalCapture {
             CaptureTarget::Desktop => false,
             CaptureTarget::Window(_) => true,
             CaptureTarget::Display(_) => false,
-            CaptureTarget::Area(_) => true,
+            // xdg-desktop-portal has no area argument. Capture the desktop
+            // without an interactive chooser and crop it below so scroll
+            // sampling never opens a second screenshot request.
+            CaptureTarget::Area(_) => false,
         };
         let path = self.screenshot(interactive, request.include_cursor)?;
         let image = super::image::load_png(&path)?;
@@ -195,6 +249,9 @@ impl CaptureProvider for PortalCapture {
                 .find(|display| display.id == id)
                 .ok_or_else(|| PlatformError::Unavailable(format!("显示器不存在: {id}")))?;
             return Self::crop_display(frame, display, &displays);
+        }
+        if let CaptureTarget::Area(area) = target {
+            return Self::crop_area(frame, area, &Self::displays_from_session()?);
         }
         Ok(frame)
     }
@@ -248,5 +305,53 @@ mod tests {
     #[test]
     fn rejects_non_file_uri() {
         assert!(file_uri_to_path("https://example.invalid/a").is_err());
+    }
+
+    #[test]
+    fn crops_area_from_a_noninteractive_desktop_frame() {
+        let frame = CapturedFrame {
+            pixels: crate::platform::core::PixelBuffer::new(
+                4,
+                2,
+                [
+                    1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255, 13, 14, 15, 255, 16,
+                    17, 18, 255, 19, 20, 21, 255, 22, 23, 24, 255,
+                ]
+                .to_vec(),
+            )
+            .unwrap(),
+            origin: Point::default(),
+            scale: 1.,
+            source: "test".into(),
+        };
+        let displays = vec![DisplayInfo {
+            id: "display".into(),
+            name: "display".into(),
+            bounds: crate::platform::core::Rect {
+                x: 0.,
+                y: 0.,
+                w: 4.,
+                h: 2.,
+            },
+            scale: 1.,
+        }];
+        let cropped = PortalCapture::crop_area(
+            frame,
+            crate::platform::core::Rect {
+                x: 1.,
+                y: 0.,
+                w: 2.,
+                h: 2.,
+            },
+            &displays,
+        )
+        .unwrap();
+        assert_eq!(cropped.pixels.width, 2);
+        assert_eq!(cropped.pixels.height, 2);
+        assert_eq!(
+            cropped.pixels.rgba,
+            [4, 5, 6, 255, 7, 8, 9, 255, 16, 17, 18, 255, 19, 20, 21, 255]
+        );
+        assert_eq!(cropped.source, "linux-portal/area");
     }
 }

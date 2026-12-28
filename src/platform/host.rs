@@ -426,6 +426,21 @@ impl CaptureService {
                     },
                 };
             }
+            // KDE exposes a non-interactive KWin area capture even when the
+            // Wayland registry has no generic capture manager. Prefer it for
+            // scrolling and keep the portal as a safe fallback.
+            if kde {
+                return Self {
+                    provider: enhancement(),
+                    fallbacks: portal.into_iter().collect(),
+                    grant,
+                    selection: BackendSelection {
+                        id: "linux-wayland-kde",
+                        reason: "KWin enhancement preferred; scroll captures pin KWin",
+                        caps: BackendCaps::WINDOW_GEOMETRY,
+                    },
+                };
+            }
             if let Some(provider) = portal {
                 return Self {
                     provider,
@@ -572,6 +587,60 @@ impl CaptureService {
             include_cursor: false,
             include_decoration: true,
         })
+    }
+
+    /// Capture a sequence through one provider. The first call selects the
+    /// first provider that succeeds. Later calls stay on that provider so a
+    /// long screenshot never mixes compositor and portal scaling.
+    pub fn execute_stable(
+        &self,
+        action: CaptureAction,
+        selected: &mut Option<usize>,
+    ) -> Result<CapturedFrame, PlatformError> {
+        let target = match action {
+            CaptureAction::Desktop => CaptureTarget::Desktop,
+            CaptureAction::Display(id) => CaptureTarget::Display(id),
+            CaptureAction::Window(id) => CaptureTarget::Window(id),
+            CaptureAction::Area(rect) => CaptureTarget::Area(rect),
+        };
+        let capability = match &target {
+            CaptureTarget::Window(_) => Capability::WindowCapture,
+            CaptureTarget::Desktop | CaptureTarget::Display(_) | CaptureTarget::Area(_) => {
+                Capability::ScreenCapture
+            }
+        };
+        if !self.grant.allows(capability) {
+            return Err(PlatformError::PermissionDenied(capability));
+        }
+        let request = CaptureRequest {
+            target,
+            include_cursor: false,
+            include_decoration: true,
+        };
+        if let Some(index) = *selected {
+            let provider = if index == 0 {
+                &self.provider
+            } else {
+                self.fallbacks
+                    .get(index - 1)
+                    .ok_or_else(|| PlatformError::Unavailable("截图提供方序号无效".into()))?
+            };
+            return provider.capture(request);
+        }
+        let mut last = PlatformError::Unsupported("capture target");
+        let mut providers = std::iter::once(&self.provider).chain(self.fallbacks.iter());
+        for (index, provider) in providers.by_ref().enumerate() {
+            match provider.capture(request.clone()) {
+                Ok(frame) => {
+                    *selected = Some(index);
+                    return Ok(frame);
+                }
+                Err(PlatformError::Unsupported(_)) => continue,
+                Err(error @ PlatformError::Unavailable(_)) => last = error,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last)
     }
 }
 

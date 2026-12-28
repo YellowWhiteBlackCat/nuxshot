@@ -286,7 +286,13 @@ impl Strip {
 fn pump_for(duration: Duration) {
     let start = Instant::now();
     while start.elapsed() < duration {
-        while window::step(false) {}
+        // Do not let a continuously-ready GTK source starve the timer or the
+        // outer scroll state machine.
+        for _ in 0..32 {
+            if !window::step(false) {
+                break;
+            }
+        }
         std::thread::sleep(Duration::from_millis(4));
     }
 }
@@ -301,35 +307,49 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
         r.h.round(),
     );
     let capture_service = platform::host::CaptureService::linux();
-    let grab = || {
+    let mut selected_provider = None;
+    let grab = |selected_provider: &mut Option<usize>| -> Result<(Image, String)> {
         let frame = capture_service
-            .execute(platform::host::CaptureAction::Area(platform::core::Rect {
-                x: area.x,
-                y: area.y,
-                w: area.w,
-                h: area.h,
-            }))
+            .execute_stable(
+                platform::host::CaptureAction::Area(platform::core::Rect {
+                    x: area.x,
+                    y: area.y,
+                    w: area.w,
+                    h: area.h,
+                }),
+                selected_provider,
+            )
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        Image::from_bytes(
+        let source = frame.source.clone();
+        let image = Image::from_bytes(
             frame.pixels.width as i32,
             frame.pixels.height as i32,
             &frame.pixels.rgba,
-        )
+        )?;
+        Ok((image, source))
     };
     let background_frame = capture_service
-        .execute(platform::host::CaptureAction::Area(platform::core::Rect {
-            x: s.bounds.x,
-            y: s.bounds.y,
-            w: s.bounds.w,
-            h: s.bounds.h,
-        }))
+        .execute_stable(
+            platform::host::CaptureAction::Area(platform::core::Rect {
+                x: s.bounds.x,
+                y: s.bounds.y,
+                w: s.bounds.w,
+                h: s.bounds.h,
+            }),
+            &mut selected_provider,
+        )
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     let background = Image::from_bytes(
         background_frame.pixels.width as i32,
         background_frame.pixels.height as i32,
         &background_frame.pixels.rgba,
     )?;
-    let mut strip = Strip::new(grab()?);
+    let (first_image, first_source) = grab(&mut selected_provider)?;
+    eprintln!(
+        "[scroll] initial frame source={} size={}x{}",
+        first_source, first_image.w, first_image.h
+    );
+    let mut strip = Strip::new(first_image);
     let first = strip.height();
     use nsh_platform_linux::gtk4::glib::object::ObjectType;
     let prefs = crate::preferences::current();
@@ -338,10 +358,6 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
     // selection frame remain visible while scrolling. Full-screen input is
     // handled by the overlay regardless of where the preview card is placed.
     let display = s;
-    // The overlay now covers the entire monitor, so it must be hidden for
-    // every sampling pass rather than only when the preview card overlaps
-    // the selected area.
-    let hide_during_grab = true;
     let view = crate::native::app_view();
     let host = view.host();
     let frame = strip.frame(bounds, prefs.scroll_pause)?;
@@ -366,8 +382,18 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
     show();
     let start = Instant::now();
     let mut changed = start;
+    let mut pending_capture = false;
+    let mut appended = false;
     while start.elapsed() < Duration::from_secs(120) {
-        while window::step(false) {}
+        for _ in 0..32 {
+            if !window::step(false) {
+                break;
+            }
+        }
+        // A touchpad can enqueue several wheel notifications before the GTK
+        // loop gets a chance to sample.  Drain the queue first and perform
+        // one passthrough interval after terminal events have been handled.
+        let mut wheel_seen = false;
         while let Some(event) = win.next() {
             match event {
                 Event::Press(..) | Event::Key(0xff0d, ..) => {
@@ -379,26 +405,28 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
                 }
                 Event::Close | Event::Right | Event::Key(0xff1b, ..) => return Ok(None),
                 Event::Wheel(..) => {
-                    // The full-screen layer receives the wheel before the
-                    // application below it. The first wheel tick is already
-                    // consumed by GTK, so keep the layer hidden for several
-                    // frame intervals. That gives the next physical wheel
-                    // ticks time to reach the target page before restoring
-                    // the fixed context.
-                    win.hide();
-                    let passthrough = prefs.scroll_interval.saturating_mul(3).clamp(240, 500);
-                    pump_for(Duration::from_millis(passthrough));
-                    show();
+                    // The full-screen layer receives the first wheel tick.
+                    // Defer hiding until the queue is drained so a burst of
+                    // touchpad ticks causes one passthrough interval. This
+                    // also lets a queued click or cancel take effect without
+                    // waiting behind the passthrough delay.
+                    wheel_seen = true;
                 }
                 _ => (),
             }
         }
-        let timeout = if strip.height() == first {
-            8.max(prefs.scroll_pause)
-        } else {
-            prefs.scroll_pause
-        };
-        if changed.elapsed() >= Duration::from_secs(timeout) {
+        if wheel_seen && !pending_capture {
+            win.hide();
+            changed = Instant::now();
+            let passthrough = prefs.scroll_interval.saturating_mul(3).clamp(240, 500);
+            pump_for(Duration::from_millis(passthrough));
+            pending_capture = true;
+        }
+        // A first wheel tick can be consumed by the overlay before the page
+        // receives any input. Keep the preview alive until at least one frame
+        // was stitched, so a slow or initially stationary page does not look
+        // like a crash after the no-progress timeout.
+        if appended && changed.elapsed() >= Duration::from_secs(prefs.scroll_pause) {
             break;
         }
         pump_for(Duration::from_millis(prefs.scroll_interval));
@@ -407,22 +435,58 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
         {
             break;
         }
-        if hide_during_grab {
-            win.hide();
-            pump_for(Duration::from_millis(60));
+        if !pending_capture {
+            continue;
         }
-        let next = grab()?;
-        if hide_during_grab {
-            show();
-        }
-        match strip.push(next)? {
-            PushResult::Appended => {
+        pending_capture = false;
+        let (next, source) = match grab(&mut selected_provider) {
+            Ok(next) => next,
+            Err(error) => {
+                show();
+                eprintln!("[scroll] sample capture failed: {error:#}");
                 changed = Instant::now();
-                host.send("frame", strip.frame(bounds, prefs.scroll_pause)?)
-                    .map_err(anyhow::Error::msg)?;
+                continue;
             }
-            PushResult::IgnoredUpward | PushResult::Unmatched => {}
+        };
+        let moving = strip.differs(&next);
+        let pushed = strip.push(next);
+        show();
+        match pushed {
+            Ok(PushResult::Appended) => {
+                appended = true;
+                changed = Instant::now();
+                match strip.frame(bounds, prefs.scroll_pause) {
+                    Ok(frame) => {
+                        if let Err(error) = host.send("frame", frame) {
+                            eprintln!("[scroll] preview update failed: {error}");
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("[scroll] preview frame failed: {error:#}");
+                    }
+                }
+            }
+            Ok(PushResult::IgnoredUpward) => {}
+            Ok(PushResult::Unmatched) => {
+                // If the page changed but the overlap matcher could not find
+                // a reliable seam, keep sampling from the newest frame. This
+                // avoids closing the preview while a fast or animated page is
+                // still moving.
+                if moving {
+                    changed = Instant::now();
+                }
+            }
+            Err(error) => {
+                eprintln!(
+                    "[scroll] sample rejected source={} size={}x{}: {error:#}",
+                    source, strip.last.w, strip.last.h
+                );
+                changed = Instant::now();
+            }
         }
+    }
+    if !appended {
+        return Ok(None);
     }
     Ok(Some(strip.finish(first)?))
 }

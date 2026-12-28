@@ -315,7 +315,8 @@ impl WaylandEnhancement {
         if !self.kde {
             return Err(PlatformError::Unsupported("KWin enhancement"));
         }
-        capture::KWin::connect().map_err(|error| PlatformError::Unavailable(error.to_string()))
+        capture::KWin::connect()
+            .map_err(|error| PlatformError::Unavailable(format!("KWin 截图服务不可用: {error}")))
     }
 
     fn screen(&self, id: &str) -> Result<Screen, PlatformError> {
@@ -342,8 +343,32 @@ impl CaptureProvider for WaylandEnhancement {
     fn capture(&self, request: CaptureRequest) -> Result<CapturedFrame, PlatformError> {
         match request.target {
             CaptureTarget::Desktop => {
-                let image = capture::grim(None, request.include_cursor)
-                    .or_else(|grim_error| {
+                // KDE's KWin service is available even when grim is not
+                // installed. Prefer it for every compositor capture so a
+                // missing optional grim binary cannot surface as the primary
+                // runtime error.
+                let image = if self.kde {
+                    (|| -> anyhow::Result<Image> {
+                        let screens =
+                            screens().map_err(|error| anyhow::anyhow!(error.to_string()))?;
+                        let kwin = self
+                            .kwin()
+                            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+                        let images = screens
+                            .iter()
+                            .map(|screen| {
+                                kwin.grab(
+                                    capture::Target::Screen(&screen.name),
+                                    request.include_cursor,
+                                    request.include_decoration,
+                                )
+                            })
+                            .collect::<anyhow::Result<Vec<_>>>()?;
+                        desktop(&screens, images)
+                            .map_err(|error| anyhow::anyhow!(error.to_string()))
+                    })()
+                } else {
+                    capture::grim(None, request.include_cursor).or_else(|grim_error| {
                         let screens =
                             screens().map_err(|error| anyhow::anyhow!(error.to_string()))?;
                         let kwin = self
@@ -362,7 +387,8 @@ impl CaptureProvider for WaylandEnhancement {
                         desktop(&screens, images)
                             .map_err(|error| anyhow::anyhow!("grim: {grim_error:#}; KWin: {error}"))
                     })
-                    .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
+                }
+                .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
                 frame(
                     image,
                     Point::default(),
@@ -372,19 +398,28 @@ impl CaptureProvider for WaylandEnhancement {
             }
             CaptureTarget::Display(id) => {
                 let screen = self.screen(&id)?;
-                let image = capture::grim(Some(screen.bounds), request.include_cursor)
-                    .or_else(|grim_error| {
-                        self.kwin()?
-                            .grab(
-                                capture::Target::Screen(&screen.name),
-                                request.include_cursor,
-                                request.include_decoration,
-                            )
-                            .map_err(|kwin_error| {
-                                anyhow::anyhow!("grim: {grim_error:#}; KWin: {kwin_error:#}")
-                            })
-                    })
-                    .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
+                let image = if self.kde {
+                    self.kwin()?.grab(
+                        capture::Target::Screen(&screen.name),
+                        request.include_cursor,
+                        request.include_decoration,
+                    )
+                } else {
+                    capture::grim(Some(screen.bounds), request.include_cursor).or_else(
+                        |grim_error| {
+                            self.kwin()?
+                                .grab(
+                                    capture::Target::Screen(&screen.name),
+                                    request.include_cursor,
+                                    request.include_decoration,
+                                )
+                                .map_err(|kwin_error| {
+                                    anyhow::anyhow!("grim: {grim_error:#}; KWin: {kwin_error:#}")
+                                })
+                        },
+                    )
+                }
+                .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
                 frame(
                     image,
                     Point {
@@ -408,8 +443,19 @@ impl CaptureProvider for WaylandEnhancement {
             }
             CaptureTarget::Area(area) => {
                 let bounds = crate::graphics::rect(area.x, area.y, area.w, area.h);
-                let image = capture::grim(Some(bounds), request.include_cursor)
-                    .or_else(|grim_error| {
+                // A scrolling session compares frames from successive calls.
+                // KDE's KWin path is the stable compositor-native provider,
+                // so do not alternate between grim and KWin when grim happens
+                // to appear or disappear between samples. Wlroots sessions
+                // retain grim with the KWin fallback.
+                let image = if self.kde {
+                    self.kwin()?.grab(
+                        capture::Target::Area(bounds),
+                        request.include_cursor,
+                        request.include_decoration,
+                    )
+                } else {
+                    capture::grim(Some(bounds), request.include_cursor).or_else(|grim_error| {
                         self.kwin()?
                             .grab(
                                 capture::Target::Area(bounds),
@@ -420,7 +466,8 @@ impl CaptureProvider for WaylandEnhancement {
                                 anyhow::anyhow!("grim: {grim_error:#}; KWin: {kwin_error:#}")
                             })
                     })
-                    .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
+                }
+                .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
                 frame(
                     image,
                     Point {

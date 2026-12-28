@@ -21,6 +21,7 @@ pub fn detect_session(
 
 pub fn current_status(tray: bool) -> Value {
     let desktop = env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let kde = is_kde_session();
     let session = detect_session(
         env::var_os("WAYLAND_DISPLAY").is_some(),
         env::var_os("DISPLAY").is_some(),
@@ -39,6 +40,12 @@ pub fn current_status(tray: bool) -> Value {
             "Wayland Registry 直采 / Portal 回退",
             "linux-wayland",
             wayland_caps.backend_caps(),
+        ),
+        SessionKind::Wayland if !sandboxed && kde && !wayland_caps.can_capture() => (
+            "Wayland",
+            "KWin 区域直采（滚动固定） / Portal 回退",
+            "linux-wayland-kde",
+            BackendCaps::WINDOW_GEOMETRY,
         ),
         SessionKind::Wayland => (
             "Wayland",
@@ -76,6 +83,23 @@ pub fn current_status(tray: bool) -> Value {
             "global-shortcuts", "notifications", "tray", "filesystem"
         ]
     })
+}
+
+fn is_kde_session() -> bool {
+    [
+        env::var("XDG_CURRENT_DESKTOP").ok(),
+        env::var("XDG_SESSION_DESKTOP").ok(),
+        env::var("KDE_FULL_SESSION").ok(),
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(|value| {
+        value
+            .split(':')
+            .map(str::to_ascii_uppercase)
+            .collect::<Vec<_>>()
+    })
+    .any(|value| value == "KDE" || value == "PLASMA" || value == "1")
 }
 
 #[cfg(test)]
