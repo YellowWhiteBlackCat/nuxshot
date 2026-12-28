@@ -355,8 +355,8 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
     let prefs = crate::preferences::current();
     let bounds = preview_bounds(s.bounds, r);
     // Keep the overlay on the captured monitor so the dimmed context and
-    // selection frame remain visible while scrolling. Full-screen input is
-    // handled by the overlay regardless of where the preview card is placed.
+    // selection frame remain visible while scrolling. Its input region is
+    // narrowed to the preview card while the page receives wheel events.
     let display = s;
     let view = crate::native::app_view();
     let host = view.host();
@@ -380,9 +380,14 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
         )
     };
     show();
+    // Keep the full overlay interactive until the first wheel event. Once a
+    // wheel arrives, the preview card remains interactive while the selected
+    // page area becomes input-transparent for the next physical wheel ticks.
+    window::step(false);
+    win.set_input_region(None);
     let start = Instant::now();
     let mut changed = start;
-    let mut pending_capture = false;
+    let mut sampling_started = false;
     let mut appended = false;
     while start.elapsed() < Duration::from_secs(120) {
         for _ in 0..32 {
@@ -406,21 +411,21 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
                 Event::Close | Event::Right | Event::Key(0xff1b, ..) => return Ok(None),
                 Event::Wheel(..) => {
                     // The full-screen layer receives the first wheel tick.
-                    // Defer hiding until the queue is drained so a burst of
-                    // touchpad ticks causes one passthrough interval. This
-                    // also lets a queued click or cancel take effect without
-                    // waiting behind the passthrough delay.
+                    // Defer the input-region switch until the queue is
+                    // drained so a burst of touchpad ticks causes one
+                    // passthrough interval. This also lets a queued click or
+                    // cancel take effect without waiting behind the delay.
                     wheel_seen = true;
                 }
                 _ => (),
             }
         }
-        if wheel_seen && !pending_capture {
-            win.hide();
+        if wheel_seen && !sampling_started {
+            win.set_input_region(Some(rect(bounds.x, bounds.y, bounds.w, bounds.h)));
             changed = Instant::now();
             let passthrough = prefs.scroll_interval.saturating_mul(3).clamp(240, 500);
             pump_for(Duration::from_millis(passthrough));
-            pending_capture = true;
+            sampling_started = true;
         }
         // A first wheel tick can be consumed by the overlay before the page
         // receives any input. Keep the preview alive until at least one frame
@@ -435,14 +440,12 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
         {
             break;
         }
-        if !pending_capture {
+        if !sampling_started {
             continue;
         }
-        pending_capture = false;
         let (next, source) = match grab(&mut selected_provider) {
             Ok(next) => next,
             Err(error) => {
-                show();
                 eprintln!("[scroll] sample capture failed: {error:#}");
                 changed = Instant::now();
                 continue;
@@ -450,7 +453,6 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
         };
         let moving = strip.differs(&next);
         let pushed = strip.push(next);
-        show();
         match pushed {
             Ok(PushResult::Appended) => {
                 appended = true;

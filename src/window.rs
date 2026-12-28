@@ -133,22 +133,44 @@ extern "C" fn draw(_: Raw, cr: Raw, w: i32, h: i32, data: Raw) {
         c.rounded(rect(0.5, 0.5, w as f64 - 1., h as f64 - 1.), 0.);
         c.stroke(1.);
     } else if s.role == Role::Progress {
-        c.image(
-            &e.image,
-            0.,
-            0.,
-            w as f64 / e.image.w.max(1) as f64,
-            h as f64 / e.image.h.max(1) as f64,
-        );
+        let bounds = rect(0., 0., w as f64, h as f64);
+        c.clear(bounds);
         if let Some(selection) = s.selection {
+            let draw_backdrop = |area: Rect| {
+                if area.w > 0. && area.h > 0. {
+                    c.save();
+                    c.clip(area);
+                    c.image(
+                        &e.image,
+                        0.,
+                        0.,
+                        w as f64 / e.image.w.max(1) as f64,
+                        h as f64 / e.image.h.max(1) as f64,
+                    );
+                    c.restore();
+                }
+            };
             // Keep the selected page clear so the user can see where the
             // scroll input is landing while the rest of the desktop is dimmed.
+            draw_backdrop(rect(bounds.x, bounds.y, bounds.w, selection.y));
+            draw_backdrop(rect(
+                bounds.x,
+                selection.bottom(),
+                bounds.w,
+                bounds.bottom() - selection.bottom(),
+            ));
+            draw_backdrop(rect(bounds.x, selection.y, selection.x, selection.h));
+            draw_backdrop(rect(
+                selection.right(),
+                selection.y,
+                bounds.right() - selection.right(),
+                selection.h,
+            ));
             let shade = |area: Rect| {
                 if area.w > 0. && area.h > 0. {
                     c.block(area, 0., 0x06101e, 0.44);
                 }
             };
-            let bounds = rect(0., 0., w as f64, h as f64);
             shade(rect(bounds.x, bounds.y, bounds.w, selection.y));
             shade(rect(
                 bounds.x,
@@ -166,6 +188,14 @@ extern "C" fn draw(_: Raw, cr: Raw, w: i32, h: i32, data: Raw) {
             c.color(0x51eed1, 1.);
             c.rounded(selection.inset(-0.7), 0.);
             c.stroke(1.4);
+        } else {
+            c.image(
+                &e.image,
+                0.,
+                0.,
+                w as f64 / e.image.w.max(1) as f64,
+                h as f64 / e.image.h.max(1) as f64,
+            );
         }
     } else if matches!(s.role, Role::Capture | Role::Edit) {
         c.scale(w as f64 / e.bounds.w, h as f64 / e.bounds.h);
@@ -501,6 +531,28 @@ impl Window {
     }
     pub fn hide(&self) {
         unsafe { gtk_widget_set_visible(self.win, 0) }
+    }
+    pub fn set_input_region(&self, region: Option<Rect>) {
+        if self.state.role != Role::Progress {
+            return;
+        }
+        let window =
+            unsafe { from_glib_borrow::<_, gtk::Window>(self.win.cast::<gtk::ffi::GtkWindow>()) };
+        let Some(surface) = window.surface() else {
+            return;
+        };
+        match region {
+            Some(area) => {
+                let rect = gtk::cairo::RectangleInt::new(
+                    area.x.round() as i32,
+                    area.y.round() as i32,
+                    area.w.ceil().max(1.) as i32,
+                    area.h.ceil().max(1.) as i32,
+                );
+                surface.set_input_region(Some(&gtk::cairo::Region::create_rectangle(&rect)));
+            }
+            None => surface.set_input_region(None),
+        }
     }
     pub fn redraw(&self) {
         unsafe { gtk_widget_queue_draw(self.area) }
