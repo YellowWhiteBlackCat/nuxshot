@@ -3,6 +3,7 @@ name = "nuxshot"
 version = "0.6.24"
 license = "LicenseRef-MITNC-1.1"
 edition = "2024"
+rust-version = "1.92"
 publish = false
 
 [dependencies]
@@ -13,17 +14,20 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 anyhow = "1"
-nsh-core = { version = "=0.11.0", default-features = false }
-nsh-base = { version = "=0.11.0", default-features = false }
-nsh-engine = { version = "=0.11.0", default-features = false }
+nsh-core = { version = "=0.11.1", default-features = false }
+nsh-base = { version = "=0.11.1", default-features = false }
+nsh-engine = { version = "=0.11.1", default-features = false }
 rxing = { version = "0.9.4", default-features = false, features = ["decoders", "qrcode", "oned", "datamatrix", "encoding_rs"] }
 rapidocr-core = { version = "0.3.1", default-features = true }
+# rapidocr-core 0.3.1 currently requires reqwest 0.12 and sha2 0.10.
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
-nsh-platform-windows = { version = "=0.11.0", default-features = false, features = ["js", "svg"] }
+nsh-platform-windows = { version = "=0.11.1", default-features = false, features = ["js", "svg"] }
+# nsh-platform-windows 0.11.1 currently shares the windows 0.62 API family.
 windows = { version = "0.62", features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Globalization", "Data_Xml_Dom", "UI_Notifications", "Win32_System_Ole"] }
+# nsh-platform-windows 0.11.1 currently brings windows-sys 0.61 transitively.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_GdiPlus", "Win32_Graphics_Dwm",
     "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi",
@@ -33,15 +37,15 @@ windows-sys = { version = "0.61", features = [
 base64 = "0.22"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "=0.11.0", default-features = false, features = ["js"] }
+nsh-platform-linux = { version = "=0.11.1", default-features = false, features = ["js"] }
 futures-channel = "0.3"
 futures-util = "0.3"
-ksni = { version = "0.3", features = ["blocking"] }
-zbus = { version = "5", default-features = false, features = ["blocking-api", "tokio"] }
+ksni = { version = "0.4", features = ["blocking"] }
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
 
 [target.'cfg(any(target_os = "linux", windows))'.build-dependencies]
-nsh-base = { version = "=0.11.0", default-features = false }
-nsh-bundler = { version = "=0.11.0", default-features = false, features = ["bundle"] }
+nsh-base = { version = "=0.11.1", default-features = false }
+nsh-bundler = { version = "=0.11.1", default-features = false, features = ["bundle"] }
 
 [profile.release]
 strip = true

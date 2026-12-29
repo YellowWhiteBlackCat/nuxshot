@@ -1,13 +1,14 @@
 use crate::graphics::{Image, Raw, Rect, rect};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
-    collections::HashMap, ffi::CStr, io::Read, os::unix::net::UnixStream, process::Command,
-    time::Duration,
+    collections::HashMap,
+    ffi::CStr,
+    io::Read,
+    os::unix::net::UnixStream,
+    process::Command,
+    time::{Duration, Instant},
 };
-use zbus::{
-    blocking::{Connection, connection::Builder},
-    zvariant::{Fd, OwnedValue, Value},
-};
+use zbus::{Connection, Fd, OwnedVariant, Proxy, Variant};
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -74,7 +75,14 @@ pub fn x11() -> bool {
     }
 }
 
+pub(crate) fn profile_capture(backend: &str, detail: impl std::fmt::Display) {
+    if std::env::var_os("NUXSHOT_PROFILE_CAPTURE").is_some_and(|value| value != "0") {
+        eprintln!("nuxshot.capture backend={backend} {detail}");
+    }
+}
+
 pub fn grim(area: Option<Rect>, include_cursor: bool) -> Result<Image> {
+    let started = Instant::now();
     let mut command = Command::new("grim");
     if include_cursor {
         command.arg("-c");
@@ -100,15 +108,35 @@ pub fn grim(area: Option<Rect>, include_cursor: bool) -> Result<Image> {
         "grim 截图失败：{}",
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    let file = tempfile::Builder::new().suffix(".png").tempfile()?;
-    std::fs::write(file.path(), output.stdout)?;
-    Image::load(file.path())
+    let process_ms = started.elapsed().as_secs_f64() * 1000.;
+    let compressed_bytes = output.stdout.len();
+    let decode_started = Instant::now();
+    let decoded = image::load_from_memory_with_format(&output.stdout, image::ImageFormat::Png)
+        .context("无法解码 grim 返回的 PNG")?
+        .into_rgba8();
+    let width = decoded.width();
+    let height = decoded.height();
+    let image = Image::from_rgba(width as i32, height as i32, decoded.as_raw())?;
+    let decode_ms = decode_started.elapsed().as_secs_f64() * 1000.;
+    profile_capture(
+        "grim",
+        format_args!(
+            "area={}x{}+{},{} cursor={} process_ms={process_ms:.2} decode_ms={decode_ms:.2} png_bytes={compressed_bytes} pixels={width}x{height} raw_bytes={}",
+            area.map(|value| value.w.round() as i32).unwrap_or_default(),
+            area.map(|value| value.h.round() as i32).unwrap_or_default(),
+            area.map(|value| value.x.round() as i32).unwrap_or_default(),
+            area.map(|value| value.y.round() as i32).unwrap_or_default(),
+            include_cursor,
+            width as usize * height as usize * 4,
+        ),
+    );
+    Ok(image)
 }
 
 const INTERFACE: &str = "org.kde.KWin.ScreenShot2";
 const OBJECT: &str = "/org/kde/KWin/ScreenShot2";
 const TIMEOUT: Duration = Duration::from_secs(5);
-type Meta = HashMap<String, OwnedValue>;
+type Meta = HashMap<String, OwnedVariant>;
 fn number(info: &Meta, key: &str) -> Result<i32> {
     let v = info
         .get(key)
@@ -185,7 +213,11 @@ pub enum Target<'a> {
 pub struct KWin(Connection);
 impl KWin {
     pub fn connect() -> Result<Self> {
-        Ok(Self(Builder::session()?.method_timeout(TIMEOUT).build()?))
+        Ok(Self(zbus::block_on(
+            zbus::connection::Builder::session()
+                .method_timeout(TIMEOUT)
+                .build(),
+        )?))
     }
     pub fn grab(
         &self,
@@ -193,12 +225,13 @@ impl KWin {
         include_cursor: bool,
         include_decoration: bool,
     ) -> Result<Image> {
+        let started = Instant::now();
         let options = HashMap::from([
-            ("native-resolution", Value::from(true)),
-            ("include-decoration", Value::from(include_decoration)),
+            ("native-resolution", Variant::from(true)),
+            ("include-decoration", Variant::from(include_decoration)),
             (
                 "include-cursor",
-                Value::from(!matches!(target, Target::Area(_)) && include_cursor),
+                Variant::from(!matches!(target, Target::Area(_)) && include_cursor),
             ),
         ]);
         let (mut reader, writer) = UnixStream::pair()?;
@@ -212,17 +245,25 @@ impl KWin {
             Ok(data)
         });
         let call = |service: &str| {
-            let proxy = zbus::blocking::Proxy::new(&self.0, service, OBJECT, INTERFACE)?;
-            match target {
-                Target::Screen(name) => proxy.call("CaptureScreen", &(name, &options, &fd)),
-                Target::Window => proxy.call("CaptureActiveWindow", &(&options, &fd)),
-                Target::Area(r) => proxy.call(
-                    "CaptureArea",
-                    &(
-                        r.x as i32, r.y as i32, r.w as u32, r.h as u32, &options, &fd,
-                    ),
-                ),
-            }
+            zbus::block_on(async {
+                let proxy = Proxy::new(&self.0, service, OBJECT, INTERFACE).await?;
+                match target {
+                    Target::Screen(name) => {
+                        proxy.call("CaptureScreen", &(name, &options, &fd)).await
+                    }
+                    Target::Window => proxy.call("CaptureActiveWindow", &(&options, &fd)).await,
+                    Target::Area(r) => {
+                        proxy
+                            .call(
+                                "CaptureArea",
+                                &(
+                                    r.x as i32, r.y as i32, r.w as u32, r.h as u32, &options, &fd,
+                                ),
+                            )
+                            .await
+                    }
+                }
+            })
         };
         let response: Result<Meta, zbus::Error> = match call(INTERFACE) {
             Err(e) if e.to_string().contains("ServiceUnknown") => call("org.kde.KWin"),
@@ -231,7 +272,25 @@ impl KWin {
         drop(fd);
         drop(writer);
         let data = read.join().map_err(|_| anyhow::anyhow!("读取截图失败"))?;
-        decode(&response?, data?)
+        let response = response?;
+        let data = data?;
+        let image = decode(&response, data)?;
+        profile_capture(
+            "kwin",
+            format_args!(
+                "target={} elapsed_ms={:.2} bytes={} pixels={}x{}",
+                match target {
+                    Target::Screen(_) => "screen",
+                    Target::Window => "window",
+                    Target::Area(_) => "area",
+                },
+                started.elapsed().as_secs_f64() * 1000.,
+                image.w as usize * image.h as usize * 4,
+                image.w,
+                image.h,
+            ),
+        );
+        Ok(image)
     }
 }
 

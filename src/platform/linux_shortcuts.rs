@@ -5,13 +5,10 @@ use super::{
     sdk::ShortcutProvider,
 };
 use crate::shortcuts::ShortcutAction;
-use std::{collections::HashMap, sync::Mutex};
-use zbus::{
-    MatchRule,
-    blocking::{Connection, MessageIterator, Proxy},
-    message::Type,
-    zvariant::{OwnedObjectPath, OwnedValue, Str},
-};
+use futures_util::StreamExt;
+use std::{collections::HashMap, num::NonZeroUsize, sync::Mutex};
+use zbus::message::Type;
+use zbus::{Connection, MatchRule, MessageStream, OwnedObjectPath, OwnedVariant, Proxy, Str};
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const OBJECT: &str = "/org/freedesktop/portal/desktop";
@@ -30,19 +27,36 @@ pub struct PortalGlobalShortcuts {
 
 impl PortalGlobalShortcuts {
     pub fn connect(connection: Connection) -> Result<Self, PlatformError> {
-        let proxy = Proxy::new(
-            &connection,
-            "org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-        )
+        let owned: bool = zbus::block_on(async {
+            let proxy = Proxy::new(
+                &connection,
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+            )
+            .await?;
+            proxy.call("NameHasOwner", &(PORTAL,)).await
+        })
         .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        let owned: bool = proxy
-            .call("NameHasOwner", &(PORTAL,))
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
         if !owned {
             return Err(PlatformError::Unavailable(
                 "xdg-desktop-portal is not running".into(),
+            ));
+        }
+        let introspection: String = zbus::block_on(async {
+            let proxy = Proxy::new(
+                &connection,
+                PORTAL,
+                OBJECT,
+                "org.freedesktop.DBus.Introspectable",
+            )
+            .await?;
+            proxy.call("Introspect", &()).await
+        })
+        .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
+        if !introspection.contains(&format!("interface name=\"{GLOBAL_SHORTCUTS}\"")) {
+            return Err(PlatformError::Unavailable(
+                "xdg-desktop-portal 未提供 GlobalShortcuts 接口".into(),
             ));
         }
         Ok(Self {
@@ -54,19 +68,19 @@ impl PortalGlobalShortcuts {
     fn response(
         &self,
         path: &OwnedObjectPath,
-    ) -> Result<HashMap<String, OwnedValue>, PlatformError> {
-        let proxy = Proxy::new(&self.connection, PORTAL, path.as_str(), REQUEST)
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        let mut responses = proxy
-            .receive_signal("Response")
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        let message = responses.next().ok_or(PlatformError::Unavailable(
-            "portal global shortcut response stream ended".into(),
-        ))?;
-        let (code, results): (u32, HashMap<String, OwnedValue>) =
-            message.body().deserialize().map_err(|error| {
-                PlatformError::Unavailable(format!("invalid portal shortcut response: {error}"))
-            })?;
+    ) -> Result<HashMap<String, OwnedVariant>, PlatformError> {
+        let (code, results): (u32, HashMap<String, OwnedVariant>) = zbus::block_on(async {
+            let proxy = Proxy::new(&self.connection, PORTAL, path.as_str(), REQUEST).await?;
+            let mut responses = proxy.receive_signal("Response").await?;
+            let message = responses
+                .next()
+                .await
+                .ok_or_else(|| zbus::Error::Failure("portal response stream ended".into()))?;
+            message.body().deserialize()
+        })
+        .map_err(|error| {
+            PlatformError::Unavailable(format!("invalid portal shortcut response: {error}"))
+        })?;
         if code != 0 {
             return Err(if code == 1 {
                 PlatformError::UserCancelled
@@ -78,7 +92,7 @@ impl PortalGlobalShortcuts {
     }
 
     fn session_path(
-        results: &HashMap<String, OwnedValue>,
+        results: &HashMap<String, OwnedVariant>,
     ) -> Result<OwnedObjectPath, PlatformError> {
         let value = results
             .get("session_handle")
@@ -94,11 +108,11 @@ impl PortalGlobalShortcuts {
     }
 
     fn close_path(&self, path: &OwnedObjectPath) -> Result<(), PlatformError> {
-        let proxy = Proxy::new(&self.connection, PORTAL, path.as_str(), SESSION)
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        proxy
-            .call::<_, _, ()>("Close", &())
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))
+        zbus::block_on(async {
+            let proxy = Proxy::new(&self.connection, PORTAL, path.as_str(), SESSION).await?;
+            proxy.call::<_, _, ()>("Close", &()).await
+        })
+        .map_err(|error| PlatformError::Unavailable(error.to_string()))
     }
 
     fn trigger(value: &str) -> String {
@@ -119,38 +133,45 @@ impl PortalGlobalShortcuts {
             .map_err(|_| PlatformError::Unavailable("快捷键会话锁已损坏".into()))?
             .clone()
             .ok_or(PlatformError::Unavailable("快捷键会话尚未建立".into()))?;
-        let rule = MatchRule::builder().msg_type(Type::Signal);
-        let rule = rule
-            .sender(PORTAL)
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        let rule = rule
-            .interface(GLOBAL_SHORTCUTS)
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        let rule = rule
-            .member("Activated")
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))?
-            .build();
-        let messages = MessageIterator::for_match_rule(rule, &self.connection, Some(64))
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
+        let connection = self.connection.clone();
         std::thread::Builder::new()
             .name("nuxshot-portal-shortcuts".into())
             .spawn(move || {
-                let _connection = session;
-                for message in messages.flatten() {
-                    let body = message.body();
-                    let Ok((active, action, _timestamp, _options)) = body.deserialize::<(
-                        OwnedObjectPath,
-                        &str,
-                        u64,
-                        HashMap<String, OwnedValue>,
-                    )>() else {
-                        continue;
-                    };
-                    if active == _connection
-                        && let Some(action) = ShortcutAction::from_id(action)
-                    {
-                        on_action(action);
+                let result = zbus::block_on(async move {
+                    let rule = MatchRule::builder()
+                        .msg_type(Type::Signal)
+                        .sender(PORTAL)
+                        .interface(GLOBAL_SHORTCUTS)
+                        .member("Activated")
+                        .build()?;
+                    let mut messages = MessageStream::for_match_rule(
+                        rule,
+                        &connection,
+                        Some(NonZeroUsize::new(64).expect("non-zero queue")),
+                    )
+                    .await?;
+                    while let Some(message) = messages.next().await {
+                        let Ok(message) = message else { continue };
+                        let body = message.body();
+                        let Ok((active, action, _timestamp, _options)) = body.deserialize::<(
+                            OwnedObjectPath,
+                            &str,
+                            u64,
+                            HashMap<String, OwnedVariant>,
+                        )>(
+                        ) else {
+                            continue;
+                        };
+                        if active == session
+                            && let Some(action) = ShortcutAction::from_id(action)
+                        {
+                            on_action(action);
+                        }
                     }
+                    Ok::<(), zbus::Error>(())
+                });
+                if let Err(error) = result {
+                    eprintln!("NuxShot: portal shortcut listener stopped: {error}");
                 }
             })
             .map_err(|error| PlatformError::Unavailable(error.to_string()))
@@ -175,18 +196,18 @@ impl ShortcutProvider for PortalGlobalShortcuts {
         let options = HashMap::from([
             (
                 "handle_token".to_owned(),
-                OwnedValue::from(Str::from(format!("{token}_request").as_str())),
+                OwnedVariant::from(Str::from(format!("{token}_request").as_str())),
             ),
             (
                 "session_handle_token".to_owned(),
-                OwnedValue::from(Str::from(format!("{token}_session").as_str())),
+                OwnedVariant::from(Str::from(format!("{token}_session").as_str())),
             ),
         ]);
-        let proxy = Proxy::new(&self.connection, PORTAL, OBJECT, GLOBAL_SHORTCUTS)
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        let request: OwnedObjectPath = proxy
-            .call("CreateSession", &(options,))
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
+        let request: OwnedObjectPath = zbus::block_on(async {
+            let proxy = Proxy::new(&self.connection, PORTAL, OBJECT, GLOBAL_SHORTCUTS).await?;
+            proxy.call("CreateSession", &(options,)).await
+        })
+        .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
         let session = Self::session_path(&self.response(&request)?)?;
         let shortcuts = bindings
             .iter()
@@ -195,23 +216,27 @@ impl ShortcutProvider for PortalGlobalShortcuts {
                 let options = HashMap::from([
                     (
                         "description".to_owned(),
-                        OwnedValue::from(Str::from(binding.action.as_str())),
+                        OwnedVariant::from(Str::from(binding.action.as_str())),
                     ),
                     (
                         "preferred_trigger".to_owned(),
-                        OwnedValue::from(Str::from(Self::trigger(&binding.accelerator).as_str())),
+                        OwnedVariant::from(Str::from(Self::trigger(&binding.accelerator).as_str())),
                     ),
                 ]);
                 (binding.id.clone(), options)
             })
             .collect::<Vec<_>>();
-        let request_options: HashMap<String, OwnedValue> = HashMap::new();
-        let request: OwnedObjectPath = proxy
-            .call(
-                "BindShortcuts",
-                &(&session, &shortcuts, "", request_options),
-            )
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
+        let request_options: HashMap<String, OwnedVariant> = HashMap::new();
+        let request: OwnedObjectPath = zbus::block_on(async {
+            let proxy = Proxy::new(&self.connection, PORTAL, OBJECT, GLOBAL_SHORTCUTS).await?;
+            proxy
+                .call(
+                    "BindShortcuts",
+                    &(&session, &shortcuts, "", request_options),
+                )
+                .await
+        })
+        .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
         self.response(&request)?;
         *self
             .session
@@ -235,14 +260,29 @@ impl ShortcutProvider for PortalGlobalShortcuts {
 
 pub enum LinuxShortcuts {
     Kde(KdeGlobalShortcuts),
-    Portal(PortalGlobalShortcuts),
+    Portal {
+        portal: PortalGlobalShortcuts,
+        kde: KdeGlobalShortcuts,
+        active: Mutex<ShortcutBackend>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShortcutBackend {
+    Portal,
+    Kde,
 }
 
 impl LinuxShortcuts {
     pub fn new(connection: Connection) -> Self {
-        match PortalGlobalShortcuts::connect(connection.clone()) {
-            Ok(portal) => Self::Portal(portal),
-            Err(_) => Self::Kde(KdeGlobalShortcuts::new(connection)),
+        let kde = KdeGlobalShortcuts::new(connection.clone());
+        match PortalGlobalShortcuts::connect(connection) {
+            Ok(portal) => Self::Portal {
+                portal,
+                kde,
+                active: Mutex::new(ShortcutBackend::Portal),
+            },
+            Err(_) => Self::Kde(kde),
         }
     }
 
@@ -255,7 +295,20 @@ impl LinuxShortcuts {
                 crate::shortcuts::start_listener(provider.connection.clone(), on_action)
                     .map_err(|error| PlatformError::Unavailable(error.to_string()))
             }
-            Self::Portal(provider) => provider.start_listener(on_action),
+            Self::Portal {
+                portal,
+                kde,
+                active,
+            } => match *active
+                .lock()
+                .map_err(|_| PlatformError::Unavailable("快捷键后端状态锁已损坏".into()))?
+            {
+                ShortcutBackend::Portal => portal.start_listener(on_action),
+                ShortcutBackend::Kde => {
+                    crate::shortcuts::start_listener(kde.connection.clone(), on_action)
+                        .map_err(|error| PlatformError::Unavailable(error.to_string()))
+                }
+            },
         }
     }
 }
@@ -264,21 +317,65 @@ impl ShortcutProvider for LinuxShortcuts {
     fn id(&self) -> &'static str {
         match self {
             Self::Kde(provider) => provider.id(),
-            Self::Portal(provider) => provider.id(),
+            Self::Portal { active, .. } => match active.lock() {
+                Ok(backend) => match *backend {
+                    ShortcutBackend::Portal => "linux-portal-global-shortcuts",
+                    ShortcutBackend::Kde => "linux-kglobalaccel",
+                },
+                Err(_) => "linux-shortcuts-state-error",
+            },
         }
     }
 
     fn register(&self, bindings: &[ShortcutBinding]) -> Result<(), PlatformError> {
         match self {
             Self::Kde(provider) => provider.register(bindings),
-            Self::Portal(provider) => provider.register(bindings),
+            Self::Portal {
+                portal,
+                kde,
+                active,
+            } => match portal.register(bindings) {
+                Ok(()) => {
+                    *active.lock().map_err(|_| {
+                        PlatformError::Unavailable("快捷键后端状态锁已损坏".into())
+                    })? = ShortcutBackend::Portal;
+                    Ok(())
+                }
+                Err(portal_error) => {
+                    let _ = portal.unregister();
+                    match kde.register(bindings) {
+                        Ok(()) => {
+                            *active.lock().map_err(|_| {
+                                PlatformError::Unavailable("快捷键后端状态锁已损坏".into())
+                            })? = ShortcutBackend::Kde;
+                            eprintln!(
+                                "NuxShot: Portal GlobalShortcuts 不可用，已回退 KDE KGlobalAccel: {portal_error}"
+                            );
+                            Ok(())
+                        }
+                        Err(kde_error) => Err(PlatformError::Unavailable(format!(
+                            "Portal GlobalShortcuts 失败: {portal_error}; KDE KGlobalAccel 失败: {kde_error}"
+                        ))),
+                    }
+                }
+            },
         }
     }
 
     fn unregister(&self) -> Result<(), PlatformError> {
         match self {
             Self::Kde(provider) => provider.unregister(),
-            Self::Portal(provider) => provider.unregister(),
+            Self::Portal {
+                portal,
+                kde,
+                active,
+            } => match *active
+                .lock()
+                .map_err(|_| PlatformError::Unavailable("快捷键后端状态锁已损坏".into()))?
+            {
+                ShortcutBackend::Portal => portal.unregister(),
+                ShortcutBackend::Kde => kde.unregister(),
+            },
         }
     }
 }

@@ -129,11 +129,22 @@ impl Image {
             bytes.len() == (w.max(0) as usize) * (h.max(0) as usize) * 4,
             "像素数据长度错误"
         );
-        let mut bgra = bytes.to_vec();
-        for pixel in bgra.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
+        let image = Self::new(w, h)?;
+        unsafe {
+            let destination = std::slice::from_raw_parts_mut(
+                cairo_image_surface_get_data(image.surface),
+                bytes.len(),
+            );
+            for (destination, source) in destination.chunks_exact_mut(4).zip(bytes.chunks_exact(4))
+            {
+                destination[0] = source[2];
+                destination[1] = source[1];
+                destination[2] = source[0];
+                destination[3] = source[3];
+            }
+            cairo_surface_mark_dirty(image.surface);
         }
-        Self::from_bytes(w, h, &bgra)
+        Ok(image)
     }
     pub fn bounds(&self) -> Rect {
         rect(0., 0., self.w as f64, self.h as f64)

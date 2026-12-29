@@ -10,14 +10,12 @@ use futures_util::StreamExt;
 use nsh_engine::{HostCall, HostChannel};
 use nsh_platform_linux::gtk4::{self as gtk, gio, glib, prelude::*};
 use serde_json::{Value, json};
-use std::{process::Command, time::Duration};
+use std::process::Command;
 
 use crate::frontend::{UI, controls, parameters};
 
 fn connect() -> Result<crate::platform::linux_shortcuts::LinuxShortcuts> {
-    let connection = zbus::blocking::connection::Builder::session()?
-        .method_timeout(Duration::from_secs(3))
-        .build()?;
+    let connection = zbus::block_on(zbus::connection::Builder::session().build())?;
     Ok(crate::platform::linux_shortcuts::LinuxShortcuts::new(
         connection,
     ))

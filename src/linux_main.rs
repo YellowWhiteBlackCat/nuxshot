@@ -23,6 +23,7 @@ fn lock(name: &str) -> Result<File> {
 }
 
 fn capture_editor_frames(screens: &[Screen]) -> Result<Vec<Image>> {
+    let started = std::time::Instant::now();
     let service = platform::host::CaptureService::linux();
     let displays = service
         .displays()
@@ -31,7 +32,7 @@ fn capture_editor_frames(screens: &[Screen]) -> Result<Vec<Image>> {
         displays.len() == screens.len(),
         "显示器列表在捕获和遮罩之间发生变化"
     );
-    service
+    let frames = service
         .capture_displays(
             &displays,
             preferences::current().cursor,
@@ -45,7 +46,17 @@ fn capture_editor_frames(screens: &[Screen]) -> Result<Vec<Image>> {
                 &frame.pixels.rgba,
             )
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    capture::profile_capture(
+        "editor",
+        format_args!(
+            "backend={} displays={} total_ms={:.2}",
+            service.selection.id,
+            frames.len(),
+            started.elapsed().as_secs_f64() * 1000.,
+        ),
+    );
+    Ok(frames)
 }
 
 fn capture_ui(screens: &[Screen], initial: Option<Image>) -> Result<()> {
@@ -242,6 +253,8 @@ fn contract_fullscreen() -> Result<Image> {
 
 fn diagnose() -> Result<()> {
     let capture = platform::host::CaptureService::linux();
+    let services = platform::host::PlatformServices::linux()
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     let mut status = platform::current_status(false)
         .as_object()
         .cloned()
@@ -261,6 +274,18 @@ fn diagnose() -> Result<()> {
     status.insert(
         "capture_fallback".into(),
         serde_json::Value::String("unsupported target -> protocol-specific enhancement".into()),
+    );
+    status.insert(
+        "shortcut_backend".into(),
+        serde_json::Value::String(services.shortcuts.id().into()),
+    );
+    status.insert(
+        "notification_backend".into(),
+        serde_json::Value::String("org.freedesktop.Notifications -> notify-send".into()),
+    );
+    status.insert(
+        "tray_backend".into(),
+        serde_json::Value::String(services.tray.id().into()),
     );
     status.insert(
         "capabilities".into(),
@@ -302,7 +327,7 @@ fn run() -> Result<()> {
             return Ok(());
         }
         "--version" | "-V" => {
-            let renderer = "NSH 0.11.0";
+            let renderer = "NSH 0.11.1";
             println!("NuxShot {} ({renderer})", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }

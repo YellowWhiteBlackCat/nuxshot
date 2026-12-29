@@ -8,11 +8,9 @@ use super::{
     core::{CaptureRequest, CaptureTarget, CapturedFrame, DisplayInfo, PlatformError, Point},
     sdk::CaptureProvider,
 };
-use std::{collections::HashMap, path::PathBuf};
-use zbus::{
-    blocking::{Connection, Proxy},
-    zvariant::OwnedValue,
-};
+use futures_util::StreamExt;
+use std::{collections::HashMap, path::PathBuf, time::Instant};
+use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy};
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const OBJECT: &str = "/org/freedesktop/portal/desktop";
@@ -25,19 +23,20 @@ pub struct PortalCapture {
 
 impl PortalCapture {
     pub fn connect() -> Result<Self, PlatformError> {
-        let connection = Connection::session().map_err(|error| {
+        let connection = zbus::block_on(Connection::session()).map_err(|error| {
             PlatformError::Unavailable(format!("portal session bus unavailable: {error}"))
         })?;
-        let bus = Proxy::new(
-            &connection,
-            "org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-        )
+        let owned: bool = zbus::block_on(async {
+            let bus = Proxy::new(
+                &connection,
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+            )
+            .await?;
+            bus.call("NameHasOwner", &(PORTAL,)).await
+        })
         .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        let owned: bool = bus
-            .call("NameHasOwner", &(PORTAL,))
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
         if !owned {
             return Err(PlatformError::Unavailable(
                 "xdg-desktop-portal is not running".into(),
@@ -51,27 +50,25 @@ impl PortalCapture {
         interactive: bool,
         include_cursor: bool,
     ) -> Result<PathBuf, PlatformError> {
-        let proxy = Proxy::new(&self.connection, PORTAL, OBJECT, SCREENSHOT)
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        let mut options: HashMap<&str, OwnedValue> = HashMap::new();
-        options.insert("interactive", OwnedValue::from(interactive));
-        options.insert("show-pointer", OwnedValue::from(include_cursor));
-        let request: zbus::zvariant::OwnedObjectPath =
-            proxy.call("Screenshot", &("", options)).map_err(|error| {
-                PlatformError::Unavailable(format!("portal screenshot request failed: {error}"))
-            })?;
-        let request_proxy = Proxy::new(&self.connection, PORTAL, request.as_str(), REQUEST)
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        let mut responses = request_proxy
-            .receive_signal("Response")
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        let message = responses.next().ok_or(PlatformError::Unavailable(
-            "portal response stream ended".into(),
-        ))?;
-        let (code, results): (u32, HashMap<String, OwnedValue>) =
-            message.body().deserialize().map_err(|error| {
-                PlatformError::Unavailable(format!("invalid portal response: {error}"))
-            })?;
+        let (code, results): (u32, HashMap<String, OwnedVariant>) = zbus::block_on(async {
+            let proxy = Proxy::new(&self.connection, PORTAL, OBJECT, SCREENSHOT).await?;
+            let options = HashMap::from([
+                ("interactive", OwnedVariant::from(interactive)),
+                ("show-pointer", OwnedVariant::from(include_cursor)),
+            ]);
+            let request: OwnedObjectPath = proxy.call("Screenshot", &("", options)).await?;
+            let request_proxy =
+                Proxy::new(&self.connection, PORTAL, request.as_str(), REQUEST).await?;
+            let mut responses = request_proxy.receive_signal("Response").await?;
+            let message = responses
+                .next()
+                .await
+                .ok_or_else(|| zbus::Error::Failure("portal response stream ended".into()))?;
+            message.body().deserialize()
+        })
+        .map_err(|error| {
+            PlatformError::Unavailable(format!("portal screenshot request failed: {error}"))
+        })?;
         if code != 0 {
             return Err(if code == 1 {
                 PlatformError::UserCancelled
@@ -224,6 +221,7 @@ impl CaptureProvider for PortalCapture {
     }
 
     fn capture(&self, request: CaptureRequest) -> Result<CapturedFrame, PlatformError> {
+        let started = Instant::now();
         let target = request.target;
         let interactive = match &target {
             CaptureTarget::Desktop => false,
@@ -236,6 +234,22 @@ impl CaptureProvider for PortalCapture {
         };
         let path = self.screenshot(interactive, request.include_cursor)?;
         let image = super::image::load_png(&path)?;
+        crate::capture::profile_capture(
+            "portal",
+            format_args!(
+                "target={} elapsed_ms={:.2} pixels={}x{} path={}",
+                match &target {
+                    CaptureTarget::Desktop => "desktop",
+                    CaptureTarget::Window(_) => "window",
+                    CaptureTarget::Display(_) => "display",
+                    CaptureTarget::Area(_) => "area",
+                },
+                started.elapsed().as_secs_f64() * 1000.,
+                image.width,
+                image.height,
+                path.display(),
+            ),
+        );
         let frame = CapturedFrame {
             pixels: image,
             origin: Point::default(),

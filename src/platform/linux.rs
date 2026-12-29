@@ -75,7 +75,8 @@ pub fn current_status(tray: bool) -> Value {
             "wl_output": wayland_caps.outputs
         },
         "desktop": desktop,
-        "shortcuts": "portal Global Shortcuts / KDE KGlobalAccel（自动选择）",
+        "shortcuts": "Portal GlobalShortcuts（接口探测）/ KDE KGlobalAccel（失败回退）",
+        "notifications": "org.freedesktop.Notifications D-Bus / notify-send 回退",
         "tray": if tray { "StatusNotifierItem" } else { "未检测到托盘" },
         "architecture": "Host + provider adapters"
         ,"capabilities": [

@@ -29,7 +29,7 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::sync::OnceLock;
 #[cfg(target_os = "linux")]
-use zbus::blocking::Connection;
+use zbus::Connection;
 
 pub struct PlatformServices {
     pub capture: Box<dyn CaptureProvider>,
@@ -191,7 +191,7 @@ impl PlatformServices {
 
     #[cfg(target_os = "linux")]
     pub fn linux() -> Result<Self, PlatformError> {
-        let connection = Connection::session().map_err(|error| {
+        let connection = zbus::block_on(Connection::session()).map_err(|error| {
             PlatformError::Unavailable(format!("session bus unavailable: {error}"))
         })?;
         let grant = CapabilityGrant::allow([

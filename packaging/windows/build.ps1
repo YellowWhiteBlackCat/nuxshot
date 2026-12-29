@@ -1,17 +1,30 @@
 param(
     [string]$Python = 'python',
     [string]$Inkscape = 'inkscape',
-    [string]$MakeNSIS = 'makensis'
+    [string]$MakeNSIS = 'makensis',
+    [string]$Target = 'x86_64-pc-windows-msvc'
 )
 
 #Requires -Version 7.4
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$target = 'x86_64-pc-windows-msvc'
+if ($Target -ne 'x86_64-pc-windows-msvc') { throw 'NSIS packaging currently targets x86_64. Use build-msix.ps1 for Windows ARM64.' }
+$target = $Target
+
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+if (Test-Path $vswhere) {
+    $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if ($vs) {
+        $devcmd = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+        cmd /c "`"$devcmd`" -arch=x64 -host_arch=x64 >nul && set" | ForEach-Object {
+            if ($_ -match '^(.*?)=(.*)$') { Set-Item -Path "env:$($matches[1])" -Value $matches[2] }
+        }
+    }
+}
 Push-Location "$PSScriptRoot\..\.."
 try {
     $metadata = cargo metadata --locked --format-version 1 --filter-platform $target | ConvertFrom-Json
-    $version = ($metadata.packages | Where-Object id -eq $metadata.resolve.root).version
+    $version = ($metadata.packages | Where-Object name -eq 'nuxshot').version
     $stage = Join-Path $metadata.target_directory 'nuxshot-setup'
     $dist = Join-Path $PWD 'dist'
     New-Item -ItemType Directory -Force -Path $stage, $dist | Out-Null

@@ -158,9 +158,22 @@ fn frame(
     scale: f64,
     source: &str,
 ) -> Result<CapturedFrame, PlatformError> {
+    let started = std::time::Instant::now();
+    let width = image.w;
+    let height = image.h;
     let mut rgba = image.pixels().to_vec();
     super::image::bgra_to_rgba(&mut rgba);
     let pixels = PixelBuffer::new(image.w as u32, image.h as u32, rgba)?;
+    capture::profile_capture(
+        source,
+        format_args!(
+            "frame_convert_ms={:.2} pixels={}x{} raw_bytes={}",
+            started.elapsed().as_secs_f64() * 1000.,
+            width,
+            height,
+            width as usize * height as usize * 4,
+        ),
+    );
     Ok(CapturedFrame {
         pixels,
         origin,

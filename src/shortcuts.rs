@@ -2,19 +2,20 @@
 use crate::platform::core::ShortcutBinding;
 use crate::preferences::Preferences;
 use anyhow::{Context, Result, anyhow, bail};
+#[cfg(target_os = "linux")]
+use futures_util::StreamExt;
 use nsh_core::keymap::{Key, Keystroke};
 use std::{
     env, fs,
     io::Write,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
 #[cfg(target_os = "linux")]
-use zbus::{
-    MatchRule,
-    blocking::{Connection, MessageIterator, Proxy},
-    message::Type,
-};
+use zbus::message::Type;
+#[cfg(target_os = "linux")]
+use zbus::{Connection, MatchRule, MessageStream, Proxy};
 
 #[cfg(target_os = "linux")]
 pub const COMPONENT: &str = "nuxshot";
@@ -326,46 +327,53 @@ pub fn bindings(settings: &Settings) -> Result<Vec<ShortcutBinding>> {
 /// settings parsing and persistence stay outside the provider.
 #[cfg(target_os = "linux")]
 pub fn apply_bindings(connection: &Connection, bindings: &[ShortcutBinding]) -> Result<()> {
-    let proxy = Proxy::new(connection, SERVICE, OBJECT, INTERFACE)
-        .context("无法连接 KDE 全局快捷键服务")?;
-    let mut conflicts = Vec::new();
-    // Migrate only v0.3 desktop shortcuts still bound to our original defaults.
-    for (action, shortcut_id) in [
-        (ShortcutAction::Capture, "_launch"),
-        (ShortcutAction::Pin, "Pin"),
-    ] {
-        let id = vec!["nuxshot.desktop", shortcut_id, "NuxShot", action.label()];
-        let previous: Vec<i32> = proxy.call("shortcut", &id)?;
-        if previous
-            == [qt_key(parse_keystroke(action.default_keys())?).context("无效的默认快捷键")?]
-        {
-            proxy.call_method("setForeignShortcut", &(id, Vec::<i32>::new()))?;
+    zbus::block_on(async {
+        let proxy = Proxy::new(connection, SERVICE, OBJECT, INTERFACE)
+            .await
+            .context("无法连接 KDE 全局快捷键服务")?;
+        let mut conflicts = Vec::new();
+        // Migrate only v0.3 desktop shortcuts still bound to our original defaults.
+        for (action, shortcut_id) in [
+            (ShortcutAction::Capture, "_launch"),
+            (ShortcutAction::Pin, "Pin"),
+        ] {
+            let id = vec!["nuxshot.desktop", shortcut_id, "NuxShot", action.label()];
+            let previous: Vec<i32> = proxy.call("shortcut", &id).await?;
+            if previous
+                == [qt_key(parse_keystroke(action.default_keys())?).context("无效的默认快捷键")?]
+            {
+                proxy
+                    .call_method("setForeignShortcut", &(id, Vec::<i32>::new()))
+                    .await?;
+            }
         }
-    }
-    for binding in bindings {
-        let action = ShortcutAction::from_id(&binding.id)
-            .with_context(|| format!("未知快捷键动作 {}", binding.id))?;
-        let descriptor = action_descriptor(action);
-        proxy
-            .call::<_, _, ()>("doRegister", &(descriptor.clone(),))
-            .with_context(|| format!("注册“{}”动作失败", action.label()))?;
-        let keys = if binding.accelerator.is_empty() {
-            Vec::new()
-        } else {
-            let stroke = parse_keystroke(&binding.accelerator)?;
-            vec![qt_key(stroke).context("无法转换快捷键")?]
-        };
-        let applied: Vec<i32> = proxy
-            .call("setShortcut", &(descriptor, &keys, PRESENT | NO_AUTOLOAD))
-            .with_context(|| format!("应用“{}”快捷键失败", action.label()))?;
-        if applied != keys {
-            conflicts.push(action.label());
+        for binding in bindings {
+            let action = ShortcutAction::from_id(&binding.id)
+                .with_context(|| format!("未知快捷键动作 {}", binding.id))?;
+            let descriptor = action_descriptor(action);
+            proxy
+                .call::<_, _, ()>("doRegister", &(descriptor.clone(),))
+                .await
+                .with_context(|| format!("注册“{}”动作失败", action.label()))?;
+            let keys = if binding.accelerator.is_empty() {
+                Vec::new()
+            } else {
+                let stroke = parse_keystroke(&binding.accelerator)?;
+                vec![qt_key(stroke).context("无法转换快捷键")?]
+            };
+            let applied: Vec<i32> = proxy
+                .call("setShortcut", &(descriptor, &keys, PRESENT | NO_AUTOLOAD))
+                .await
+                .with_context(|| format!("应用“{}”快捷键失败", action.label()))?;
+            if applied != keys {
+                conflicts.push(action.label());
+            }
         }
-    }
-    if !conflicts.is_empty() {
-        bail!("{} 快捷键冲突，请重新录制", conflicts.join("、"));
-    }
-    Ok(())
+        if !conflicts.is_empty() {
+            bail!("{} 快捷键冲突，请重新录制", conflicts.join("、"));
+        }
+        Ok(())
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -381,28 +389,37 @@ pub fn start_listener(
 ) -> Result<std::thread::JoinHandle<()>> {
     let rule = MatchRule::builder()
         .msg_type(Type::Signal)
-        .sender(SERVICE)?
+        .sender(SERVICE)
         .interface(COMPONENT_INTERFACE)
-        .context("无法监听 KDE 快捷键组件")?
         .member("globalShortcutPressed")
-        .context("无法监听 KDE 快捷键触发信号")?
-        .build();
-    let messages = MessageIterator::for_match_rule(rule, &connection, Some(64))
-        .context("无法订阅快捷键信号")?;
+        .build()
+        .context("无法构建 KDE 快捷键信号过滤器")?;
     std::thread::Builder::new()
         .name("nuxshot-shortcuts".into())
         .spawn(move || {
-            let _connection = connection;
-            for message in messages.flatten() {
-                let body = message.body();
-                let Ok((component, action, _)) = body.deserialize::<(&str, &str, i64)>() else {
-                    continue;
-                };
-                if component == COMPONENT
-                    && let Some(action) = ShortcutAction::from_id(action)
-                {
-                    on_action(action);
+            let result = zbus::block_on(async move {
+                let mut messages = MessageStream::for_match_rule(
+                    rule,
+                    &connection,
+                    Some(NonZeroUsize::new(64).expect("non-zero queue")),
+                )
+                .await?;
+                while let Some(message) = messages.next().await {
+                    let Ok(message) = message else { continue };
+                    let body = message.body();
+                    let Ok((component, action, _)) = body.deserialize::<(&str, &str, i64)>() else {
+                        continue;
+                    };
+                    if component == COMPONENT
+                        && let Some(action) = ShortcutAction::from_id(action)
+                    {
+                        on_action(action);
+                    }
                 }
+                Ok::<(), zbus::Error>(())
+            });
+            if let Err(error) = result {
+                eprintln!("NuxShot: KDE shortcut listener stopped: {error}");
             }
         })
         .context("无法启动快捷键监听线程")
@@ -457,7 +474,6 @@ mod tests {
         assert_eq!(descriptor, ["nuxshot", "capture", "NuxShot", "区域截图"]);
 
         let register = zbus::Message::method_call("/kglobalaccel", "doRegister")
-            .unwrap()
             .build(&(descriptor.clone(),))
             .unwrap();
         assert_eq!(register.body().signature().to_string_no_parens(), "as");
@@ -465,7 +481,6 @@ mod tests {
         assert_eq!(registered.0, descriptor);
 
         let shortcut = zbus::Message::method_call("/kglobalaccel", "setShortcut")
-            .unwrap()
             .build(&(
                 descriptor.clone(),
                 vec![qt_key(stroke).unwrap()],
@@ -481,7 +496,6 @@ mod tests {
             COMPONENT_INTERFACE,
             "globalShortcutPressed",
         )
-        .unwrap()
         .build(&(COMPONENT, "capture", 1_234_i64))
         .unwrap();
         assert_eq!(signal.body().signature().to_string_no_parens(), "ssx");
