@@ -4,6 +4,8 @@
 
 `.github/workflows/ci.yml` 按五层执行任务。
 
+所有 Rust job 固定使用 Rust `1.101.0`。`Cargo.toml` 的 `rust-version` 同步为 `1.101`，`edition` 为 `2024`。
+
 1. `check` 运行格式检查、Rust 检查、测试、TSX 类型检查和 desktop entry 校验。
 2. `linux-packages` 在 x86_64 和 arm64 runner 上编译真实二进制，生成 deb、rpm、AppImage 和 Arch 包。
 3. `windows-build` 编译 x64 与 arm64，生成 MSIX、portable zip，x64 额外生成 NSIS 安装程序。

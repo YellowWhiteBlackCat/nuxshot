@@ -31,6 +31,7 @@ NuxShot 是跨平台截图、标注、OCR、条码识别和贴图工具。
 
 ## 依赖规则
 
+- 项目工具链固定为 Rust `1.101.0`，源码使用 Rust `2024` edition。
 - 直接依赖使用当前稳定版本，受到上游兼容约束时记录原因。
 - `Cargo.lock` 必须提交。
 - 依赖升级必须运行 `cargo update`、`cargo check --locked` 和相关测试。
