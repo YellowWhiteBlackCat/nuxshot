@@ -1,5 +1,7 @@
 # Windows 与 macOS 平台说明
 
+完整跨平台总方案和任务状态见 `docs/cross-platform-master-plan.md` 与 `docs/todo.md`。Linux 主机不能完成 Windows MSVC、macOS 原生、签名和公证时，继续推进平台无关契约、host router、provider supervisor、测试和诊断。
+
 ## Windows
 
 CI 会编译 x86_64 和 arm64，并生成 MSIX 与 portable zip。真实设备仍需要验证 Windows SDK、NSH Windows backend、OCR 二进制、DPI 和安装权限。

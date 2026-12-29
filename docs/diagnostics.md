@@ -3,9 +3,12 @@
 ## 第一入口
 
 ```bash
+scripts/detect-environment.sh
 nuxshot diagnose
 nuxshot --version
 ```
+
+`scripts/detect-environment.sh` 负责判断当前主机、桌面会话、Rust targets、打包工具和平台阻塞项。它只报告环境，不会修改用户配置，也不会因为某个平台不可用而跳过核心架构任务。
 
 诊断输出包含会话类型、截图后端、后端原因、协议能力、快捷键后端、通知后端、托盘状态和能力列表。
 

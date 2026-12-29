@@ -56,3 +56,9 @@ CI 会使用 `scripts/validate-artifact.sh` 检查归档完整性、二进制路
 - niri Portal backend 是否提供 GlobalShortcuts。
 - KDE、GNOME、niri 和银河麒麟会话中的通知、快捷键和托盘行为。
 - Windows ARM64、macOS Intel 和 Linux arm64 的 OCR、系统权限与显示缩放行为。
+
+## Environment-aware execution
+
+Run `scripts/detect-environment.sh` before local work. It reports the current host, desktop session, Rust targets, packaging tools and blockers. A blocker only moves the corresponding platform task into the environment queue. It does not block core contracts, host routing, provider supervisors, diagnostics, tests or documentation.
+
+The complete dependency and acceptance plan is in `docs/cross-platform-master-plan.md`. The active checklist is in `docs/todo.md`.

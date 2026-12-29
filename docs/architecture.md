@@ -270,3 +270,20 @@ NSH's `AppView` model is a good fit for NuxShot's control center and settings,
 but compositor-sensitive screen capture must remain an injected NuxShot
 service. That separation lets the same shell run on Linux, Windows and macOS
 without pretending that their capture and permission models are identical.
+
+## Cross-platform completion contract
+
+The complete implementation plan, environment detection policy and acceptance matrix live in `docs/cross-platform-master-plan.md`. The actionable queue lives in `docs/todo.md`.
+
+The platform-independent core must continue moving when the current host lacks a native SDK. Capture contracts, stable provider sessions, frame metadata, shortcut health, supervisor lifecycle, backend selection, diagnostics and provider mocks are environment-independent work.
+
+Native Wayland frame bindings, Portal ScreenCast plus PipeWire, Windows MSVC and ARM64 OCR, macOS global hotkeys, signing and notarization are environment-owned work. They must be scheduled on the matching runner and must report their exact prerequisite. They cannot change the shared contracts.
+
+A feature reaches completion in four stages.
+
+1. `implemented` means code and unit tests exist.
+2. `build-verified` means the target compiles on its target runner.
+3. `session-verified` means a real desktop session passes the scenario.
+4. `release-verified` means the installed and signed artifact passes smoke tests.
+
+The project must record the highest completed stage for every platform capability.

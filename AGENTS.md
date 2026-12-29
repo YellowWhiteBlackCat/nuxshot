@@ -9,14 +9,19 @@ NuxShot 是跨平台截图、标注、OCR、条码识别和贴图工具。
 ## 文档层级
 
 - 本文件定义全局规则、验证入口和平台矩阵。
+- `docs/cross-platform-master-plan.md` 是跨平台总方案、环境判断、完整流程和验收标准。
+- `docs/todo.md` 是唯一的跨平台 TODO 清单，任务必须标记环境依赖和解除条件。
 - `docs/architecture.md` 定义模块边界和数据流。
 - `docs/platform-linux.md` 定义 Linux 会话、Portal、通知、快捷键和截图后端。
 - `docs/platform-windows-macos.md` 定义 Windows 与 macOS 的能力边界和打包要求。
 - `docs/ci-release.md` 定义 CI、制品、架构和发布流程。
 - `docs/diagnostics.md` 定义问题排查顺序和诊断输出。
+- `scripts/detect-environment.sh` 输出当前开发环境快照和阻塞项。
 - 目录内的 `AGENTS.md` 只补充该目录的局部规则，不能重复根目录内容。
 
 修改平台行为时，必须同步更新对应文档和验证命令。
+
+开始任何跨平台任务前先运行 `scripts/detect-environment.sh`。环境变化不改变核心架构方向。当前主机无法验证的平台任务必须进入 `docs/todo.md` 的对应环境队列，不能把核心实现标记为阻塞。
 
 ## 当前平台矩阵
 
@@ -28,6 +33,15 @@ NuxShot 是跨平台截图、标注、OCR、条码识别和贴图工具。
 | macOS | arm64、x86_64 | screencapture 后端 | 当前实现有限 | osascript | app、zip、SHA-256 |
 
 平台能力必须通过 `src/platform/core.rs` 和 `src/platform/sdk.rs` 表达。业务代码不能直接调用平台 API。
+
+能力状态必须区分以下层次。
+
+- `implemented` 代码和测试已经存在。
+- `build-verified` 对应 target 已经编译通过。
+- `session-verified` 在真实桌面会话通过。
+- `release-verified` 已打包、安装、签名或公证并通过 smoke test。
+
+没有真实 runner 或桌面会话时，只能报告已完成的层次，不能把代码存在写成运行时验证完成。
 
 ## 依赖规则
 
@@ -75,11 +89,14 @@ Linux 发布目标包括 x86_64 与 arm64 的 deb、rpm、AppImage 和 Arch 包�
 
 ## 修改前检查
 
-1. 先阅读本文件和相关目录文档。
-2. 先确认平台契约和错误路径，再修改具体后端。
-3. 先写可复现的诊断或测试，再调整回退逻辑。
-4. 修改完成后运行最小验证，再运行完整验证。
-5. 收工前检查进程、端口、临时目录和 Git 状态。
+1. 运行 `scripts/detect-environment.sh` 并保存判断结果。
+2. 先阅读本文件和相关目录文档。
+3. 先确认平台契约和错误路径，再修改具体后端。
+4. 先写可复现的诊断或测试，再调整回退逻辑。
+5. 修改完成后运行最小验证，再运行完整验证。
+6. 收工前检查进程、端口、临时目录和 Git 状态。
+
+核心契约、host router、provider supervisor、诊断和测试属于环境独立工作，当前主机必须继续推进。真实桌面、原生 SDK、签名和公证属于平台环境工作，可以在对应 CI runner 完成。
 
 ## 当前工作分支
 

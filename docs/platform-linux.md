@@ -1,5 +1,9 @@
 # Linux 平台说明
 
+完整跨平台总方案和任务状态见 `docs/cross-platform-master-plan.md` 与 `docs/todo.md`。
+
+Linux 当前环境先运行 `scripts/detect-environment.sh`。niri、Hyprland、GNOME、KDE 和其他发行版的真实会话验证必须记录会话、compositor、Portal backend、显示器布局和实际 provider。
+
 ## 会话选择
 
 `CaptureService::linux()` 根据 `WAYLAND_DISPLAY`、`DISPLAY`、`XDG_SESSION_TYPE`、沙箱状态和 Wayland Registry 能力选择后端。
@@ -19,6 +23,8 @@
 Portal 注册失败时会回退到 KDE KGlobalAccel。最终后端通过 `nuxshot diagnose` 和控制中心状态上报。
 
 监听线程必须持续运行。消息流结束时必须写入 stderr，并且不能让控制中心继续显示成功状态。
+
+后续实现由 `ShortcutSupervisor` 管理注册、listener 生命周期、健康状态、重连和 UI 回传。Portal、KGlobalAccel、niri 配置桥接和 Hyprland 配置桥接都实现同一 `ShortcutProvider` 契约。
 
 ## 通知
 
@@ -60,3 +66,5 @@ command -v notify-send
 性能修复必须记录捕获源、分辨率、耗时、像素复制次数和是否经过压缩编码。
 
 设置 `NUXSHOT_PROFILE_CAPTURE=1` 可以输出当前阶段耗时。下一步优先比较 grim PNG、KWin raw pipe 和 Portal 文件读取的真实数据，再决定是否引入 compositor frame protocol 的进程内绑定。
+
+最终捕获顺序是 `ext-image-copy-capture`、进程内 `wlr-screencopy`、grim bridge、Portal ScreenCast + PipeWire、Portal Screenshot。核心 provider 契约和长截图算法必须在没有真实桌面会话的主机上继续开发，真实 niri 和 Hyprland 只能作为 session 验收任务。
