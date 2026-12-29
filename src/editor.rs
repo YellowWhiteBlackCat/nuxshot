@@ -198,6 +198,22 @@ impl Editor {
             snap_target: None,
         }
     }
+    /// Reuse the editor for a local image. The viewport is expressed in image
+    /// coordinates, so a padded toolbox can live outside the image bounds.
+    pub fn local(&mut self, width: f64, height: f64, viewport: Rect) {
+        self.bounds = rect(0., 0., width, height);
+        self.viewport = viewport;
+        self.sx = self.image.w as f64 / width;
+        self.sy = self.image.h as f64 / height;
+        self.selection = Some(self.bounds);
+        self.hover = None;
+        self.cursor = pt(-1., -1.);
+        self.tool = Tool::Move;
+        self.marks.clear();
+        self.redo.clear();
+        self.drag = None;
+        self.snap_target = None;
+    }
     pub fn pixels(&self, r: Rect) -> Rect {
         let to_px = |x: f64, y: f64| {
             self.image

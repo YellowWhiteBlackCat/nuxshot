@@ -29,6 +29,18 @@ pub const TOOLS: [(Action, &str); 18] = [
     (Copy, "复制   Enter"),
 ];
 
+pub fn metrics(viewport_width: f64) -> (usize, f64, f64) {
+    let cols = if viewport_width >= 652. {
+        18
+    } else if viewport_width >= 346. {
+        9
+    } else {
+        6
+    };
+    let width = cols as f64 * 35. + 12.;
+    let height = (18 / cols) as f64 * 35. + 12.;
+    (cols, width, height)
+}
 struct Panel {
     bar: Rect,
     cols: usize,
@@ -36,23 +48,17 @@ struct Panel {
 }
 impl Panel {
     fn new(e: &Editor, r: Rect) -> Self {
-        let cols = if e.viewport.w >= 652. {
-            18
-        } else if e.viewport.w >= 346. {
-            9
-        } else {
-            6
-        };
-        let width = cols as f64 * 35. + 12.;
-        let height = (18 / cols) as f64 * 35. + 12.;
+        let (cols, width, height) = metrics(e.viewport.w);
         let style = e.tool != Tool::Move;
         let total = height + if style { 46. } else { 0. };
-        let x = (r.right() - width).clamp(6., (e.viewport.w - width - 6.).max(6.));
-        let above = r.bottom() + total + 13. > e.viewport.h && r.y > total + 14.;
+        let left = e.viewport.x + 6.;
+        let x = (r.right() - width).clamp(left, (e.viewport.right() - width - 6.).max(left));
+        let above =
+            r.bottom() + total + 13. > e.viewport.bottom() && r.y > e.viewport.y + total + 14.;
         let y = if above {
             r.y - height - 10.
         } else {
-            (r.bottom() + 10.).min(e.viewport.h - total - 6.)
+            (r.bottom() + 10.).min(e.viewport.bottom() - total - 6.)
         };
         Self {
             bar: rect(x, y, width, height),
@@ -283,8 +289,12 @@ fn toolbar(c: &Canvas, e: &Editor, r: Rect) {
         c.restore();
     }
     if let Some((b, title)) = hover {
-        let x = b.mid().x.clamp(86., e.viewport.w.max(172.) - 86.);
-        let y = if b.y > 40. {
+        let left = e.viewport.x;
+        let x = b
+            .mid()
+            .x
+            .clamp(left + 86., e.viewport.right().max(left + 172.) - 86.);
+        let y = if b.y > e.viewport.y + 40. {
             b.y - 23.
         } else {
             b.bottom() + 22.
@@ -301,12 +311,12 @@ fn loupe(c: &Canvas, e: &Editor) {
     if !e.viewport.has(p) {
         return;
     }
-    let x = if p.x + 160. > e.viewport.w {
+    let x = if p.x + 160. > e.viewport.right() {
         p.x - 154.
     } else {
         p.x + 22.
     };
-    let y = if p.y + 176. > e.viewport.h {
+    let y = if p.y + 176. > e.viewport.bottom() {
         p.y - 170.
     } else {
         p.y + 22.
@@ -427,5 +437,19 @@ pub fn paint(c: &Canvas, e: &Editor, active: bool) {
             c.text(pt(b.w / 2., y), label, 14., PAPER, true);
             loupe(c, e);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn toolbar_stays_below_padded_local_image() {
+        let mut editor = Editor::new(Image::new(200, 150).unwrap(), 100., 75.);
+        editor.local(100., 75., rect(-67., -6., 234., 285.));
+        let bar = Panel::new(&editor, editor.bounds);
+        assert!(bar.bar.y >= editor.bounds.bottom() + 10.);
+        assert!(bar.bar.x >= editor.viewport.x + 6.);
+        assert!(bar.bar.right() <= editor.viewport.right() - 6.);
     }
 }

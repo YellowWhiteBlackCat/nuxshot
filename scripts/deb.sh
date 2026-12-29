@@ -5,6 +5,24 @@ cd "$(dirname "$0")/.."
 version=$(awk -F'"' '/^version = / {print $2;exit}' Cargo.toml)
 arch=$(dpkg --print-architecture)
 test "$arch" = amd64
+profile="${1:-default}"
+case "$profile" in
+    default)
+        extra_deps=""
+        package_file="dist/nuxshot_${version}_${arch}.deb"
+        ;;
+    niri)
+        # niri exposes wlr-screencopy/ext-image-copy-capture; the current
+        # Wayland route uses grim, and xdg-desktop-portal-gnome supplies the
+        # interactive active-window screenshot fallback.
+        extra_deps=", grim, xdg-desktop-portal, xdg-desktop-portal-gnome"
+        package_file="dist/nuxshot_${version}_niri_${arch}.deb"
+        ;;
+    *)
+        echo "usage: $0 [default|niri]" >&2
+        exit 2
+        ;;
+esac
 bash scripts/cargo.sh build --release --locked --offline
 desktop-file-validate packaging/nuxshot.desktop
 mkdir -p dist
@@ -53,11 +71,11 @@ Section: graphics
 Priority: optional
 Maintainer: sun2ot <84566015+sun2ot@users.noreply.github.com>
 Installed-Size: $size
-Depends: ${deps#shlibs:Depends=}, wl-clipboard, xclip, libnotify-bin, xdg-utils, librsvg2-common
+Depends: ${deps#shlibs:Depends=}, wl-clipboard, xclip, libnotify-bin, xdg-utils, librsvg2-common${extra_deps}
 Recommends: tesseract-ocr, tesseract-ocr-eng, tesseract-ocr-chi-sim, fonts-noto-cjk
 Description: Rust and Native Shell screenshot tool
  Select, annotate, copy and pin screenshots on Linux desktops.
  Supports Wayland protocol and X11 capture, manual scrolling, offline OCR and barcodes.
 EOF
 "$stage/usr/bin/nuxshot" --version
-dpkg-deb --root-owner-group -Zxz -z6 --build "$stage" "dist/nuxshot_${version}_${arch}.deb"
+dpkg-deb --root-owner-group -Zxz -z6 --build "$stage" "$package_file"

@@ -26,6 +26,7 @@ unsafe extern "C" {
     fn cairo_save(c: Raw);
     fn cairo_restore(c: Raw);
     fn cairo_set_source_rgba(c: Raw, r: f64, g: f64, b: f64, a: f64);
+    fn cairo_set_operator(c: Raw, op: i32);
     fn cairo_set_source_surface(c: Raw, s: Raw, x: f64, y: f64);
     fn cairo_get_source(c: Raw) -> Raw;
     fn cairo_pattern_set_filter(p: Raw, filter: i32);
@@ -205,6 +206,20 @@ impl Canvas<'_> {
             cairo_rectangle(self.0, r.x, r.y, r.w, r.h);
             cairo_clip(self.0)
         }
+    }
+    pub fn clear(&self, r: Rect) {
+        if r.w <= 0. || r.h <= 0. {
+            return;
+        }
+        self.save();
+        unsafe {
+            // Cairo operator CLEAR is zero. Clearing the selected area keeps
+            // the live desktop visible through the Linux progress overlay.
+            cairo_set_operator(self.0, 0);
+            cairo_rectangle(self.0, r.x, r.y, r.w, r.h);
+            cairo_fill(self.0);
+        }
+        self.restore();
     }
     pub fn fill(&self) {
         unsafe { cairo_fill(self.0) }

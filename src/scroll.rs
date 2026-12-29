@@ -356,11 +356,11 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
     use nsh_platform_linux::gtk4::glib::object::ObjectType;
     let prefs = crate::preferences::current();
     let bounds = preview_bounds(s.bounds, r);
-    // Reuse the normal screenshot background for the full-screen scroll
-    // context. Hide this visual/input layer briefly after each wheel event so
-    // the page below receives the physical wheel stream.
+    // Keep the full overlay visible for the whole capture so the preview
+    // card and border stay stable and controllable. The selected page area is
+    // both visually transparent and input-transparent, letting the page below
+    // receive wheel events directly without hiding the overlay.
     let display = s;
-    let hide_during_grab = true;
     let view = crate::native::app_view();
     let host = view.host();
     let frame = strip.frame(bounds, prefs.scroll_pause)?;
@@ -383,6 +383,12 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
         )
     };
     show();
+    for _ in 0..50 {
+        if win.set_scroll_input_region(r, Some(bounds)) {
+            break;
+        }
+        pump_for(Duration::from_millis(2));
+    }
     let start = Instant::now();
     let mut changed = start;
     let mut appended = false;
@@ -403,12 +409,8 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
                 }
                 Event::Close | Event::Right | Event::Key(0xff1b, ..) => return Ok(None),
                 Event::Wheel(..) => {
-                    // Hide the full context long enough for subsequent
-                    // physical wheel ticks to reach the page below it.
-                    win.hide();
-                    let passthrough = prefs.scroll_interval.saturating_mul(3).clamp(240, 500);
-                    pump_for(Duration::from_millis(passthrough));
-                    show();
+                    // Wheels over the selection pass through to the page;
+                    // wheels over the surrounding overlay are harmless.
                 }
                 _ => (),
             }
@@ -427,24 +429,14 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
         {
             break;
         }
-        if hide_during_grab {
-            win.hide();
-            pump_for(Duration::from_millis(60));
-        }
         let (next, source) = match grab(&mut selected_provider) {
             Ok(next) => next,
             Err(error) => {
                 eprintln!("[scroll] sample capture failed: {error:#}");
                 changed = Instant::now();
-                if hide_during_grab {
-                    show();
-                }
                 continue;
             }
         };
-        if hide_during_grab {
-            show();
-        }
         let moving = strip.differs(&next);
         let pushed = strip.push(next);
         match pushed {

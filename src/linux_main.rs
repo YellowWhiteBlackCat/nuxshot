@@ -381,7 +381,7 @@ fn run() -> Result<()> {
                 (img, 0, pt(80., 80.), 1.)
             };
             let screen = screens.get(id).unwrap_or(&screens[0]);
-            Window::new(screen, image, window::Role::Pin).pin(screen, pos, scale)
+            Window::new(screen, image, window::Role::Pin).pin(screen, id, pos, scale)
         }
         _ => bail!("未知命令，请使用 nuxshot --help"),
     }

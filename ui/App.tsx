@@ -312,8 +312,8 @@ function Capture() {
     <View>
       <Toggle title="框选时显示放大镜" field="magnifier" />
       <Toggle title="单击自动吸附选区" field="snap" />
-      <Toggle title={windows ? "包含鼠标指针（长截图除外）" : "包含鼠标指针（KWin，长截图除外）"} field="cursor" />
-      <Toggle title={windows ? "截取活动窗口时保留边框" : "截取活动窗口时保留边框（KWin）"} field="decoration" />
+      <Toggle title="包含鼠标指针（长截图除外）" field="cursor" />
+      <Toggle title="截取活动窗口时保留边框" field="decoration" />
       <View class={row}>
         <Text class={label}>默认标注颜色</Text>
         <View class="flex-row gap-2">

@@ -186,6 +186,7 @@ impl Component for Controls {
 #[derive(Clone, Copy, PartialEq)]
 struct ToolbarState {
     bounds: crate::graphics::Rect,
+    offset: crate::graphics::Point,
     selected: usize,
     hovered: usize,
     undo: bool,
@@ -217,7 +218,7 @@ impl Toolbar {
     pub fn action(&self) -> Option<Action> {
         self.input.try_recv().ok()
     }
-    pub fn sync(&self, e: &Editor) {
+    pub fn sync(&self, e: &Editor, offset: crate::graphics::Point) {
         let Some(bounds) = panel::buttons(e) else {
             if self.last.take().is_some() {
                 self.view.widget().set_visible(false)
@@ -232,6 +233,7 @@ impl Toolbar {
         };
         let info = ToolbarState {
             bounds,
+            offset,
             selected: index(Some(Action::Tool(e.tool))),
             hovered: index(panel::hit(e, e.cursor)),
             undo: e.can_undo(),
@@ -242,8 +244,8 @@ impl Toolbar {
         }
         let widget = self.view.widget();
         widget.set_size_request(bounds.w as i32, bounds.h as i32);
-        widget.set_margin_start(bounds.x.round().max(0.) as i32);
-        widget.set_margin_top(bounds.y.round().max(0.) as i32);
+        widget.set_margin_start((bounds.x + offset.x).round().max(0.) as i32);
+        widget.set_margin_top((bounds.y + offset.y).round().max(0.) as i32);
         let data = nsh_core::JsonValue::Array(vec![
             ((bounds.w / 35.) as usize).into(),
             info.selected.into(),
