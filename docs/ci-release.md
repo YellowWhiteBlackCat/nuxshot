@@ -43,7 +43,7 @@ packaging/macos/build-app.sh x86_64-apple-darwin
 
 ## 制品内容
 
-每个制品都包含版本和架构。Linux 包、Windows 包和 macOS bundle 都包含项目许可证与第三方许可证清单。Linux、Windows portable 和 macOS zip 会生成同名 `.sha256` 文件。
+每个制品都包含版本和架构。Linux 包、Windows 包和 macOS bundle 都包含项目许可证与第三方许可证清单。Linux、Windows 安装包、Windows portable 和 macOS zip 会生成同名 `.sha256` 文件。Release 上传 macOS zip，避免把 `.app` 目录拆成独立文件。
 
 CI 会使用 `scripts/validate-artifact.sh` 检查归档完整性、二进制路径、许可证和校验和。Linux AppImage 使用 `linuxdeploy`，检测到 GTK 插件时会尝试把 GTK 运行库一并收集。
 
