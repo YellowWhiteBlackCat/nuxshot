@@ -37,7 +37,7 @@ NuxShot 是跨平台截图、标注、OCR、条码识别和贴图工具。
 - 依赖升级必须运行 `cargo update`、`cargo check --locked` 和相关测试。
 - 跨大版本升级必须完成 API 迁移，不能通过回退版本掩盖编译问题。
 - Linux D-Bus 代码统一使用 zbus 6 异步 API。同步业务入口可以通过 `zbus::block_on` 过渡，但禁止恢复 `zbus::blocking`。
-- OCR 依赖当前仍受 `rapidocr-core` 的 reqwest 0.12 和 sha2 0.10 约束，升级前先验证上游兼容性。
+- `rapidocr-core 0.3.1` 仍会传递引入 reqwest 0.12 和 sha2 0.10。NuxShot 直接依赖已经使用 reqwest 0.13 和 sha2 0.11，升级前先验证两套 API 的兼容性。
 
 ## 常用验证
 
