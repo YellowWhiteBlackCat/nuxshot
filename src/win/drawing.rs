@@ -60,7 +60,10 @@ impl Image {
     }
     pub fn from_rgba(mut pixels: PixelBuffer) -> Result<Self> {
         swap_channels(&mut pixels.rgba);
-        Self::from_data(pixels.width as i32, pixels.height as i32, pixels.rgba)
+        let width = pixels.width as i32;
+        let height = pixels.height as i32;
+        let rgba = std::mem::take(&mut pixels.rgba);
+        Self::from_data(width, height, rgba)
     }
     pub fn rgba(&self) -> PixelBuffer {
         let mut rgba = self.data.clone();

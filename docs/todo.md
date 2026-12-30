@@ -155,6 +155,7 @@ scripts/detect-environment.sh
 - [ ] 生成真实 deb、rpm、AppImage、Arch 制品
 - [x] Arch arm64 使用 portable `.pkg.tar.zst` 路径，包含 `.PKGINFO`、`.BUILDINFO` 和 `.MTREE`，等待 CI runner 真实验证
 - [x] 制品校验器避免 `pipefail` 与 `grep -q` SIGPIPE 导致的 deb/rpm/Arch 假失败
+- [x] Windows 绘制适配器使用 `mem::take` 适配带 Drop 回收句柄的 `PixelBuffer`
 - [ ] 执行目标发行版安装 smoke test
 
 ## CI 修复记录
