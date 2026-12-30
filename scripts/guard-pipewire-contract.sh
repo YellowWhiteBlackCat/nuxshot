@@ -15,6 +15,8 @@ import sys
 
 pipewire = Path(sys.argv[1]).read_text()
 portal = Path(sys.argv[2]).read_text()
+root = Path(sys.argv[1]).parents[2]
+wayland_ext = (root / "src/platform/wayland_ext.rs").read_text()
 
 required_pipewire = (
     "StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS",
@@ -37,6 +39,15 @@ required_portal = (
 
 missing = [item for item in required_pipewire if item not in pipewire]
 missing += [item for item in required_portal if item not in portal]
+required_wayland_ext = (
+    "ext_image_copy_capture_manager_v1",
+    "ext_output_image_capture_source_manager_v1",
+    "session.create_frame",
+    "frame.attach_buffer",
+    "frame.capture()",
+    '"linux-wayland/ext-image-copy-capture"',
+)
+missing += [item for item in required_wayland_ext if item not in wayland_ext]
 if missing:
     for item in missing:
         print(f"PIPEWIRE_CONTRACT_MISSING {item}", file=sys.stderr)

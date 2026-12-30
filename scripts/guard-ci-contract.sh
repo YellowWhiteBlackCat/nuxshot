@@ -8,7 +8,7 @@ set -Eeuo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 workflow="$root/.github/workflows/ci.yml"
 isolated="$root/scripts/run-isolated-compositor.sh"
-python3 - "$workflow" "$root/Cargo.toml" "$isolated" "$root/packaging/windows/build-msix.ps1" <<'PY'
+python3 - "$workflow" "$root/Cargo.toml" "$isolated" "$root/packaging/windows/build-msix.ps1" "$root/src/platform.rs" "$root/src/platform/host.rs" <<'PY'
 from pathlib import Path
 import re
 import sys
@@ -16,6 +16,8 @@ import sys
 workflow = Path(sys.argv[1]).read_text(encoding="utf-8")
 cargo = Path(sys.argv[2]).read_text(encoding="utf-8")
 isolated = Path(sys.argv[3]).read_text(encoding="utf-8")
+platform = Path(sys.argv[5]).read_text(encoding="utf-8")
+host = Path(sys.argv[6]).read_text(encoding="utf-8")
 
 required_fragments = {
     "check job": "  check:\n",
@@ -32,6 +34,9 @@ required_fragments = {
     "PipeWire guard": "scripts/guard-pipewire-contract.sh",
     "CI guard": "scripts/guard-ci-contract.sh",
     "Portal response smoke": "Portal ScreenCast response smoke",
+    "ext-image-copy Rust provider": "pub mod wayland_ext",
+    "ext-image-copy staging binding": 'wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }',
+    "ext-image-copy host route": "ExtImageCopyCapture",
     "Linux deb": "--format deb,rpm,appimage",
     "Linux Arch": "--format arch",
     "Linux artifact validation": "scripts/validate-artifact.sh",
@@ -46,7 +51,8 @@ required_fragments = {
     "release write permission": "      contents: write",
 }
 
-missing = [label for label, fragment in required_fragments.items() if fragment not in workflow + cargo]
+sources = workflow + cargo + platform + host
+missing = [label for label, fragment in required_fragments.items() if fragment not in sources]
 
 expected_targets = {
     "x86_64-unknown-linux-gnu",

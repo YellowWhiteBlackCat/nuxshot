@@ -112,6 +112,6 @@ scripts/guard-pipewire-contract.sh
 wl_shm、grim PNG、KWin raw pipe 和 Portal 文件读取的真实数据，再继续实现 PipeWire
 stream frame mapping。
 
-最终捕获顺序是 `ext-image-copy-capture`、进程内 `wlr-screencopy`、grim bridge、Portal ScreenCast + PipeWire、Portal Screenshot。核心 provider 契约和长截图算法可以在没有真实桌面会话的主机上继续开发，真实 niri 和 Hyprland 仍是 session 验收任务。Hyprland 当前系统包仍会被 headless renderer 阻塞，必须保留 BLOCKED 原因。
+最终捕获顺序是进程内 `ext-image-copy-capture-v1`、进程内 `wlr-screencopy`、grim bridge、Portal ScreenCast + PipeWire、Portal Screenshot。`ext-image-copy-capture-v1` 使用 `wayland-protocols 0.32.13` 的 staging Rust binding 和客户端 `wl_shm` buffer，当前按单输出服务并把多输出交给后续 provider。核心 provider 契约和长截图算法可以在没有真实桌面会话的主机上继续开发，真实 niri 和 Hyprland 仍是 session 验收任务。Hyprland 当前系统包仍会被 headless renderer 阻塞，必须保留 BLOCKED 原因。
 
 隔离 profile 与宿主 session 的验收边界见 `docs/isolated-compositor-testing.md`。profile 启动失败时必须记录为环境状态，并继续推进 provider contract、协议绑定、诊断和算法测试。

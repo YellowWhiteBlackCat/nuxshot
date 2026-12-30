@@ -20,6 +20,9 @@ pub mod shortcut_supervisor;
 #[cfg(target_os = "linux")]
 #[path = "platform/wayland_direct.rs"]
 pub mod wayland_direct;
+#[cfg(target_os = "linux")]
+#[path = "platform/wayland_ext.rs"]
+pub mod wayland_ext;
 
 #[cfg(target_os = "linux")]
 #[path = "platform/linux.rs"]

@@ -6,8 +6,8 @@
 
 use super::{
     core::{
-        CaptureRequest, CaptureTarget, CapturedFrame, DisplayInfo, PixelBuffer, PlatformError,
-        Point,
+        CaptureRequest, CaptureTarget, CapturedFrame, DisplayInfo, PixelBuffer, PixelBufferPool,
+        PlatformError, Point,
     },
     pipewire::{PipeWireConnection, PipeWireFrame, PipeWireNode, PipeWireStreamCapture},
     sdk::CaptureProvider,
@@ -154,11 +154,10 @@ fn capture_with_worker_session(
         let portal = PortalScreenCast::connect(connection.clone())?;
         *session = Some(PortalPipeWireSession::new(portal));
     }
-    let frames = session
+    let frame = session
         .as_mut()
         .expect("PipeWire session was created above")
-        .capture_frames(Duration::from_secs(3))?;
-    let frame = compose_pipewire_frames(frames)?;
+        .capture_desktop_frame(Duration::from_secs(3))?;
     match request.target {
         CaptureTarget::Desktop => Ok(frame),
         CaptureTarget::Display(id) => {
@@ -314,6 +313,14 @@ impl PortalPipeWireConnection {
 }
 
 fn compose_pipewire_frames(frames: Vec<PipeWireFrame>) -> Result<CapturedFrame, PlatformError> {
+    let mut pool = PixelBufferPool::new(3);
+    compose_pipewire_frames_with_pool(frames, &mut pool)
+}
+
+fn compose_pipewire_frames_with_pool(
+    frames: Vec<PipeWireFrame>,
+    pool: &mut PixelBufferPool,
+) -> Result<CapturedFrame, PlatformError> {
     if frames.is_empty() {
         return Err(PlatformError::Unavailable(
             "Portal returned no PipeWire frames to compose".into(),
@@ -366,7 +373,7 @@ fn compose_pipewire_frames(frames: Vec<PipeWireFrame>) -> Result<CapturedFrame, 
         }
         let x = x as u32;
         let y = y as u32;
-        let pixels = rescale_pipewire_pixels(frame, scale)?;
+        let pixels = rescale_pipewire_pixels(frame, scale, pool)?;
         let right = x
             .checked_add(pixels.width)
             .ok_or(PlatformError::InvalidData(
@@ -385,7 +392,7 @@ fn compose_pipewire_frames(frames: Vec<PipeWireFrame>) -> Result<CapturedFrame, 
     let row_bytes = width.checked_mul(4).ok_or(PlatformError::InvalidData(
         "PipeWire composed stride overflows",
     ))?;
-    let mut rgba = vec![0; PixelBuffer::required_bytes(width, height)?];
+    let mut composed = pool.acquire(width, height)?;
     for (pixels, x, y) in placements {
         let source_stride = pixels.stride as usize;
         let target_stride = row_bytes as usize;
@@ -393,13 +400,14 @@ fn compose_pipewire_frames(frames: Vec<PipeWireFrame>) -> Result<CapturedFrame, 
         for line in 0..pixels.height as usize {
             let source_start = line * source_stride;
             let target_start = (y as usize + line) * target_stride + x as usize * 4;
-            rgba[target_start..target_start + copy_bytes]
+            composed.rgba[target_start..target_start + copy_bytes]
                 .copy_from_slice(&pixels.rgba[source_start..source_start + copy_bytes]);
         }
+        pool.release(pixels);
     }
 
     Ok(CapturedFrame {
-        pixels: PixelBuffer::new(width, height, rgba)?,
+        pixels: composed,
         origin: Point { x: min_x, y: min_y },
         scale,
         source: "linux-portal/pipewire".into(),
@@ -410,10 +418,13 @@ fn compose_pipewire_frames(frames: Vec<PipeWireFrame>) -> Result<CapturedFrame, 
 fn rescale_pipewire_pixels(
     frame: &PipeWireFrame,
     target_scale: f64,
+    pool: &mut PixelBufferPool,
 ) -> Result<PixelBuffer, PlatformError> {
     let source_scale = f64::from(frame.scale_milli) / 1000.;
     if (source_scale - target_scale).abs() < f64::EPSILON {
-        return Ok(frame.pixels.clone());
+        let mut pixels = pool.acquire(frame.pixels.width, frame.pixels.height)?;
+        pixels.rgba.copy_from_slice(&frame.pixels.rgba);
+        return Ok(pixels);
     }
     let ratio = target_scale / source_scale.max(0.001);
     let width = (f64::from(frame.pixels.width) * ratio).round();
@@ -430,17 +441,17 @@ fn rescale_pipewire_pixels(
     }
     let width = width as u32;
     let height = height as u32;
-    let mut rgba = vec![0; PixelBuffer::required_bytes(width, height)?];
+    let mut pixels = pool.acquire(width, height)?;
     for y in 0..height {
         let source_y = ((f64::from(y) / ratio).floor() as u32).min(frame.pixels.height - 1);
         for x in 0..width {
             let source_x = ((f64::from(x) / ratio).floor() as u32).min(frame.pixels.width - 1);
             let source = (source_y * frame.pixels.stride + source_x * 4) as usize;
             let target = (y * width * 4 + x * 4) as usize;
-            rgba[target..target + 4].copy_from_slice(&frame.pixels.rgba[source..source + 4]);
+            pixels.rgba[target..target + 4].copy_from_slice(&frame.pixels.rgba[source..source + 4]);
         }
     }
-    PixelBuffer::new(width, height, rgba)
+    Ok(pixels)
 }
 
 /// Stateful Portal and PipeWire owner with one bounded recovery attempt.
@@ -455,6 +466,7 @@ pub struct PortalPipeWireSession {
     restore_token: Option<String>,
     health: super::pipewire::PipeWireHealth,
     max_retries: u32,
+    frame_pool: PixelBufferPool,
 }
 
 #[allow(dead_code)]
@@ -466,6 +478,7 @@ impl PortalPipeWireSession {
             restore_token: None,
             health: super::pipewire::PipeWireHealth::default(),
             max_retries: 1,
+            frame_pool: PixelBufferPool::new(3),
         }
     }
 
@@ -544,6 +557,13 @@ impl PortalPipeWireSession {
         self.health.state = super::pipewire::PipeWireSessionState::Failed;
         self.health.detail = error.to_string();
         Err(error)
+    }
+
+    pub fn capture_desktop_frame(
+        &mut self,
+        timeout: std::time::Duration,
+    ) -> Result<CapturedFrame, PlatformError> {
+        compose_pipewire_frames_with_pool(self.capture_frames(timeout)?, &mut self.frame_pool)
     }
 
     pub fn close(&mut self) -> Result<(), PlatformError> {

@@ -303,6 +303,32 @@ impl std::fmt::Display for PlatformError {
 }
 impl std::error::Error for PlatformError {}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pixel_buffer_pool_reuses_capacity_without_leaking_buffers() {
+        let mut pool = PixelBufferPool::new(1);
+        let first = pool.acquire(2, 2).unwrap();
+        let capacity = first.rgba.capacity();
+        pool.release(first);
+        assert_eq!(pool.available(), 1);
+        let second = pool.acquire(2, 2).unwrap();
+        assert_eq!(second.rgba.capacity(), capacity);
+        pool.release(second);
+        let third = pool.acquire(1, 1).unwrap();
+        pool.release(third);
+        assert_eq!(pool.available(), 1);
+    }
+
+    #[test]
+    fn pixel_buffer_pool_rejects_overflow_dimensions() {
+        let mut pool = PixelBufferPool::new(1);
+        assert!(pool.acquire(u32::MAX, u32::MAX).is_err());
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserPaths {
     pub config_dir: PathBuf,

@@ -201,8 +201,10 @@ healthy but incomplete boundary:
   metadata, in-process wlroots `zwlr-screencopy` + wl_shm capture for the
   supported single-output targets, compositor enhancement fallback, and
   portal-first global shortcut selection.
-- **Remaining by design**: `ext-image-copy-capture-v1` and direct multi-output
-  frame composition are still next steps. ScreenCast+PipeWire now has a shared
+- **Implemented with session evidence still open**: `ext-image-copy-capture-v1`
+  now has an in-process Rust `wl_shm` provider and is selected before
+  `wlr-screencopy` when the Registry advertises it. Direct multi-output frame
+  composition remains a separate provider task. ScreenCast+PipeWire now has a shared
   stream, buffer and conversion adapter. Portal PipeWire capture runs through a
   dedicated worker thread. The worker keeps the Portal session, restricted
   PipeWire core and stream lifecycle together, while the application sees only

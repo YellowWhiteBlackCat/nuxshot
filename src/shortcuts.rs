@@ -5,10 +5,11 @@ use anyhow::{Context, Result, anyhow, bail};
 #[cfg(target_os = "linux")]
 use futures_util::StreamExt;
 use nsh_core::keymap::{Key, Keystroke};
+#[cfg(target_os = "linux")]
+use std::num::NonZeroUsize;
 use std::{
     env, fs,
     io::Write,
-    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;

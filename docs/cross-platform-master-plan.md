@@ -200,9 +200,10 @@ ext-image-copy
   -> Portal Screenshot
 ```
 
-### ext-image-copy 实现计划
+### ext-image-copy 当前实现
 
-新增独立 Wayland provider，使用进程内协议绑定。
+独立 Wayland provider 已落地，使用 `wayland-protocols 0.32.13` staging
+Rust binding 和进程内 `wl_shm` buffer。
 
 1. 扫描 `wl_registry`。
 2. 创建 image copy source。
@@ -213,7 +214,8 @@ ext-image-copy
 7. 输出统一 `CapturedFrame`。
 8. 保留 grim 作为兼容回退。
 
-当前环境是否安装 Wayland 开发包不影响协议契约、buffer 生命周期、错误类型和测试桩的开发。
+当前状态是代码和 host 路由已完成，仍需在 niri/其他真实 compositor session
+验收。dmabuf、直接多输出组合和 session 性能数据继续保留在后续队列。
 
 ### Portal ScreenCast + PipeWire 实现计划
 
@@ -278,9 +280,9 @@ CaptureService::execute_stable(CaptureAction::Area)
 
 ### niri
 
-niri 当前仍通过 grim/KWin bridge 或 Portal 兼容路径捕获。进程内
-`wlr-screencopy`、`ext-image-copy-capture` 和 Portal ScreenCast + PipeWire
-属于下一阶段实现，性能数据必须通过 `NUXSHOT_PROFILE_CAPTURE=1` 记录。
+niri 默认优先使用进程内 `ext-image-copy-capture`，随后回退到
+`wlr-screencopy`、grim/KWin bridge 或 Portal ScreenCast + PipeWire。
+性能数据必须通过 `NUXSHOT_PROFILE_CAPTURE=1` 记录。
 
 ### Hyprland
 

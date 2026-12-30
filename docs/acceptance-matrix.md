@@ -101,7 +101,7 @@ evidence: logs/weston-protocols.txt
 | X11 generic | X11 | X11Capture | `execute_stable` + X11 | X11/KGlobalAccel | Notifications + sound adapter | contract-verified |
 | GNOME Mutter Wayland | Wayland | Portal、PipeWire、future direct | Portal ScreenCast | Portal GlobalShortcuts | Notifications + sound adapter | planned session |
 | KDE Plasma Wayland | Wayland | KWin enhancement、Portal | KWin stable area | Portal -> KGlobalAccel | Notifications + sound adapter | contract-verified |
-| niri | Wayland | grim bridge、Portal、Portal ScreenCast + PipeWire | grim/direct/PipeWire raw stream，滚动拼接待验收 | Portal、future niri bridge | Notifications daemon + sound adapter | raw-frame session verified |
+| niri | Wayland | ext-image-copy、wlr-screencopy、grim bridge、Portal、Portal ScreenCast + PipeWire | ext-image-copy/wlr/direct/PipeWire raw stream，滚动拼接待验收 | Portal、future niri bridge | Notifications daemon + sound adapter | Portal raw-frame session verified，ext-image-copy 待 session |
 | Hyprland | Wayland | grim、wlr-screencopy、future direct | grim/direct/PipeWire | Portal、future Hyprland bridge | Notifications daemon + sound adapter | isolated BLOCKED |
 | sway | Wayland | grim/wlr-screencopy | grim/direct | Portal/config bridge | Notifications daemon + sound adapter | tool unavailable |
 | labwc | Wayland | grim/wlr-screencopy | grim/direct | Portal/config bridge | Notifications daemon + sound adapter | tool unavailable |
@@ -221,7 +221,7 @@ Windows ARM64 OCR runtime 仍然需要单独验收。OCR 能力缺失不能影�
 | Portal Screenshot | 低能力基线 | 可测 |
 | Portal ScreenCast + PipeWire | 流式性能目标 | 首帧和 60 帧 debug 数据已采集，release 性能门槛待验收 |
 | wlr-screencopy direct | wlroots 性能目标 | 已实现，待真实 session 和性能数据 |
-| ext-image-copy direct | niri/modern Wayland 性能目标 | 未完成 |
+| ext-image-copy direct | niri/modern Wayland 性能目标 | provider 已实现，待真实 compositor session 和性能数据 |
 
 性能运行入口统一为：
 

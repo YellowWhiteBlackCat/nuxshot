@@ -25,6 +25,7 @@ use super::{
     linux_shortcuts::LinuxShortcuts,
     linux_tray::StatusNotifierTray,
     wayland_direct::WlrScreencopyCapture,
+    wayland_ext::ExtImageCopyCapture,
 };
 use std::path::Path;
 #[cfg(target_os = "linux")]
@@ -515,10 +516,17 @@ impl CaptureService {
                 BackendCaps::empty()
             });
             if protocol_caps.can_capture() {
-                let direct = protocol_caps
+                let ext_direct = protocol_caps
+                    .ext_image_copy_capture
+                    .then(|| Box::new(ExtImageCopyCapture) as Box<dyn CaptureProvider>);
+                let wlr_direct = protocol_caps
                     .wlr_screencopy
                     .then(|| Box::new(WlrScreencopyCapture) as Box<dyn CaptureProvider>);
+                let direct = ext_direct.or(wlr_direct);
                 let mut fallbacks: Vec<Box<dyn CaptureProvider>> = Vec::new();
+                if protocol_caps.ext_image_copy_capture && protocol_caps.wlr_screencopy {
+                    fallbacks.push(Box::new(WlrScreencopyCapture));
+                }
                 if direct.is_some() {
                     fallbacks.push(enhancement());
                 }
@@ -534,7 +542,9 @@ impl CaptureService {
                     grant,
                     selection: BackendSelection {
                         id: "linux-wayland",
-                        reason: if protocol_caps.wlr_screencopy {
+                        reason: if protocol_caps.ext_image_copy_capture {
+                            "Wayland Registry ext-image-copy-capture detected; in-process wl_shm provider active with wlr-screencopy/grim/KWin/Portal fallback"
+                        } else if protocol_caps.wlr_screencopy {
                             "Wayland Registry wlr-screencopy detected; in-process wl_shm provider active with grim/KWin fallback"
                         } else {
                             "Wayland Registry capability detected; grim/KWin bridge active"

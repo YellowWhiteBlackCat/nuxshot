@@ -49,7 +49,8 @@ scripts/detect-environment.sh
 
 - [x] `CaptureFrame` 增加统一 stride、format、scale 和 damage 元数据
 - [x] 新增 `CaptureSession`，管理持续采样生命周期、provider 固定和采样指标
-- [ ] 新增 frame buffer pool，限制内存峰值
+- [x] 新增并接入 `PixelBufferPool`，限制 PipeWire 多显示器合成的临时内存峰值
+- [ ] 将 raw PipeWire conversion 输出接入可回收 frame ownership，避免每帧转换重新分配
 - [x] grim 区域/显示器路径避免 RGBA 与 Cairo BGRA 往返转换
 - [x] Cairo image surface、PNG、绘制上下文迁移到 `cairo-rs`
 - [x] GTK window、drawing area、input controllers 和 signal 迁移到 `gtk4` wrapper
@@ -59,7 +60,7 @@ scripts/detect-environment.sh
 
 ### Wayland direct
 
-- [ ] 生成 `ext-image-copy-capture-v1` Rust bindings
+- [x] 通过 `wayland-protocols 0.32.13` staging binding 生成 `ext-image-copy-capture-v1` Rust bindings
 - [x] 使用 `wayland-client` Rust binding 读取 Registry capability
 - [x] 实现 wl_shm buffer pool
 - [x] 实现 frame ready、failed、damage 和 resize
@@ -67,6 +68,7 @@ scripts/detect-environment.sh
 - [x] 保留 grim bridge 作为兼容 fallback
 - [ ] 增加 dmabuf provider
 - [ ] 增加 compositor capability tests
+- [x] 增加 `ExtImageCopyCapture` 进程内 wl_shm provider，并接入 host router
 - [ ] 将隔离合成器 fixture 接入 CaptureProvider contract suite
 - [ ] 在隔离 session 中记录标准化 frame size、scale、damage 和 backend chain
 
@@ -94,6 +96,7 @@ scripts/detect-environment.sh
 - [x] 增加 `scripts/guard-pipewire-contract.sh` 守护 session 复用和 raw-frame 公共边界
 - [x] PipeWire 单帧交付和单 stream 合成移除不必要的整帧 clone
 - [x] 在真实 niri Portal remote 上完成 stream node、format、buffer 和首帧 session 验收
+- [x] ext-image-copy provider 代码、host 路由和回退链已完成，仍需 compositor session 验收
 - [ ] 在真实 Portal remote 上完成 node remove、显示器 hotplug 和恢复 session 验收
 - [ ] 运行 Portal ScreenCast + PipeWire 长截图性能对比并记录 P50/P95、峰值 RSS 和复制次数
 - [x] 在真实 niri Portal remote 上运行 `scripts/benchmark-capture.sh --provider pipewire`，debug 结果已记录，release 结果待采集
