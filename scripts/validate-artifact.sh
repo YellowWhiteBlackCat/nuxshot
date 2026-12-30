@@ -18,24 +18,29 @@ fi
 case "$artifact" in
     *.deb)
         dpkg-deb --info "$artifact" >/dev/null
-        dpkg-deb --contents "$artifact" | grep -q '/usr/bin/nuxshot'
-        dpkg-deb --contents "$artifact" | grep -q 'THIRD-PARTY-LICENSES.txt'
+        deb_contents="$(dpkg-deb --contents "$artifact")"
+        grep -q '/usr/bin/nuxshot' <<<"$deb_contents"
+        grep -q 'THIRD-PARTY-LICENSES.txt' <<<"$deb_contents"
         ;;
     *.rpm)
-        rpm -qpl "$artifact" | grep -qx '/usr/bin/nuxshot'
-        rpm -qpl "$artifact" | grep -q 'THIRD-PARTY-LICENSES.txt'
+        rpm_contents="$(rpm -qpl "$artifact")"
+        grep -qx '/usr/bin/nuxshot' <<<"$rpm_contents"
+        grep -q 'THIRD-PARTY-LICENSES.txt' <<<"$rpm_contents"
         ;;
     *.AppImage)
         file "$artifact" | grep -qi 'appimage\|elf'
         ;;
     *.pkg.tar.*)
-        bsdtar -tf "$artifact" | grep -Eq '(^|/)usr/bin/nuxshot$'
-        bsdtar -tf "$artifact" | grep -q 'THIRD-PARTY-LICENSES.txt'
-        bsdtar -tf "$artifact" | grep -Eq '(^|/)\.PKGINFO$'
-        bsdtar -tf "$artifact" | grep -Eq '(^|/)\.BUILDINFO$'
-        bsdtar -tf "$artifact" | grep -Eq '(^|/)\.MTREE$'
-        bsdtar -xOf "$artifact" .PKGINFO | grep -q '^pkgname = nuxshot$'
-        bsdtar -xOf "$artifact" .BUILDINFO | grep -q '^pkgname = nuxshot$'
+        arch_contents="$(bsdtar -tf "$artifact")"
+        grep -Eq '(^|/)usr/bin/nuxshot$' <<<"$arch_contents"
+        grep -q 'THIRD-PARTY-LICENSES.txt' <<<"$arch_contents"
+        grep -Eq '(^|/)\.PKGINFO$' <<<"$arch_contents"
+        grep -Eq '(^|/)\.BUILDINFO$' <<<"$arch_contents"
+        grep -Eq '(^|/)\.MTREE$' <<<"$arch_contents"
+        pkginfo="$(bsdtar -xOf "$artifact" .PKGINFO)"
+        grep -q '^pkgname = nuxshot$' <<<"$pkginfo"
+        buildinfo="$(bsdtar -xOf "$artifact" .BUILDINFO)"
+        grep -q '^pkgname = nuxshot$' <<<"$buildinfo"
         bsdtar -xOf "$artifact" .MTREE | gzip -t
         ;;
     *.msix)
