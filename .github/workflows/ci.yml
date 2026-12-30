@@ -37,7 +37,7 @@ jobs:
     name: Check and test
     runs-on: ubuntu-24.04
     env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}/nuxshot-target
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-cargo-target
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.101.0
@@ -70,6 +70,9 @@ jobs:
             tests/tsx-shim.d.ts ui/model.ts ui/App.tsx ui/Preview.tsx
       - name: Validate desktop entry
         run: desktop-file-validate packaging/nuxshot.desktop
+      - name: Remove CI-only build outputs
+        if: always()
+        run: python3 -c 'from pathlib import Path; import shutil; shutil.rmtree(Path(".ci-cargo-target"), ignore_errors=True)'
 
   linux-packages:
     name: Linux packages (${{ matrix.arch }})
@@ -88,7 +91,7 @@ jobs:
             appimage_asset: aarch64
     runs-on: ${{ matrix.runner }}
     env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}/nuxshot-target
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-cargo-target
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.101.0
@@ -160,7 +163,7 @@ jobs:
           if-no-files-found: error
       - name: Remove CI-only files
         if: always()
-        run: python3 -c 'from pathlib import Path; Path(".ci-third-party-licenses.txt").unlink(missing_ok=True)'
+        run: python3 -c 'from pathlib import Path; import shutil; Path(".ci-third-party-licenses.txt").unlink(missing_ok=True); shutil.rmtree(Path(".ci-cargo-target"), ignore_errors=True)'
 
   windows-build:
     name: Windows (${{ matrix.arch }})
