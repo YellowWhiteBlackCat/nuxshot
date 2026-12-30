@@ -9,6 +9,7 @@ set -Eeuo pipefail
 # headless backends. No profile uses the host compositor as the test target.
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+mkdir -p /tmp/opencode
 
 usage() {
     cat <<'USAGE'
