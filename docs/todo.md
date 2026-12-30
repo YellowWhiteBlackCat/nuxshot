@@ -156,6 +156,7 @@ scripts/detect-environment.sh
 - [x] Arch arm64 使用 portable `.pkg.tar.zst` 路径，包含 `.PKGINFO`、`.BUILDINFO` 和 `.MTREE`，等待 CI runner 真实验证
 - [x] 制品校验器避免 `pipefail` 与 `grep -q` SIGPIPE 导致的 deb/rpm/Arch 假失败
 - [x] Windows 绘制适配器使用 `mem::take` 适配带 Drop 回收句柄的 `PixelBuffer`
+- [x] Windows MSIX 脚本兼容 PowerShell `ApplicationInfo.Path` 与文件对象 `FullName`
 - [ ] 执行目标发行版安装 smoke test
 
 ## CI 修复记录

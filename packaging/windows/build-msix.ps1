@@ -122,9 +122,17 @@ try {
             Sort-Object FullName -Descending | Select-Object -First 1
     }
     if (!$makeAppx) { throw 'Windows SDK makeappx.exe is required.' }
+    $makeAppxPath = if ($makeAppx.PSObject.Properties.Name -contains 'Path') {
+        [string]$makeAppx.Path
+    } else {
+        [string]$makeAppx.FullName
+    }
+    if ([string]::IsNullOrWhiteSpace($makeAppxPath)) {
+        throw 'Windows SDK makeappx.exe path could not be resolved.'
+    }
     $output = Join-Path $dist "NuxShot-$version-windows-$arch.msix"
     if (Test-Path $output) { Remove-Item -Force $output }
-    & $makeAppx.FullName pack /o /d $stage /p $output
+    & $makeAppxPath pack /o /d $stage /p $output
     Get-FileHash $output -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $output)" } |
         Set-Content -Encoding ascii "$output.sha256"
     $portable = Join-Path $dist "NuxShot-$version-windows-$arch-portable.zip"
