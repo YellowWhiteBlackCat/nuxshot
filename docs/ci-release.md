@@ -6,13 +6,17 @@
 
 所有 Rust job 固定使用 Rust `1.101.0`。`Cargo.toml` 的 `rust-version` 同步为 `1.101`，`edition` 为 `2024`。
 
-当前直接依赖使用 `reqwest 0.13`、`sha2 0.11`、`windows 0.101` 和 `windows-sys 0.101`。OCR 与 NSH 上游仍会传递引入旧主版本，锁文件保留这些独立版本以维持上游兼容。
+当前直接依赖使用 `reqwest 0.13.6`、`sha2 0.11.3`、`base64 0.23.1`、`windows 0.101.0` 和 `windows-sys 0.101.0`。OCR 与 NSH 上游仍会传递引入旧主版本，锁文件保留这些独立版本以维持上游兼容。
 
 1. `check` 运行格式检查、Rust 检查、测试、TSX 类型检查和 desktop entry 校验。
 2. `linux-packages` 在 x86_64 和 arm64 runner 上编译真实二进制，生成 deb、rpm、AppImage 和 Arch 包。
 3. `windows-build` 编译 x64 与 arm64，生成 MSIX、portable zip，x64 额外生成 NSIS 安装程序。
 4. `macos-build` 编译 arm64 与 x86_64，生成 `.app`、zip 和校验文件。
 5. `release` 只响应 `v*` tag，把所有 runner 的制品上传到 GitHub Release。
+
+`check` 还会运行 `scripts/guard-pipewire-contract.sh` 和
+`scripts/guard-ci-contract.sh`。发布 job flatten 完成后运行
+`scripts/validate-release-assets.sh`，要求 15 个目标制品和对应 SHA-256 文件全部存在。
 
 ## 本地入口
 
@@ -45,7 +49,22 @@ packaging/macos/build-app.sh x86_64-apple-darwin
 
 每个制品都包含版本和架构。Linux 包、Windows 包和 macOS bundle 都包含项目许可证与第三方许可证清单。Linux、Windows 安装包、Windows portable 和 macOS zip 会生成同名 `.sha256` 文件。Release 上传 macOS zip，避免把 `.app` 目录拆成独立文件。
 
-CI 会使用 `scripts/validate-artifact.sh` 检查归档完整性、二进制路径、许可证和校验和。Linux AppImage 使用 `linuxdeploy`，检测到 GTK 插件时会尝试把 GTK 运行库一并收集。
+CI 会使用 `scripts/validate-artifact.sh` 检查归档完整性、二进制路径、许可证和校验和。Windows runner 还使用 PowerShell 读取归档并校验 SHA-256，macOS runner 使用同一验证脚本。发布阶段会再次检查完整矩阵。Linux AppImage 使用 `linuxdeploy`，检测到 GTK 插件时会尝试把 GTK 运行库一并收集。
+
+## 制品命名
+
+制品名称统一使用 `NuxShot-<Cargo版本>-<平台>-<架构>.<格式>`。
+
+| 平台 | 制品名模式 |
+| --- | --- |
+| Linux x86_64 | `NuxShot-<version>-linux-x86_64.deb`、`.rpm`、`.AppImage`、`.pkg.tar.zst` |
+| Linux arm64 | `NuxShot-<version>-linux-arm64.deb`、`.rpm`、`.AppImage`、`.pkg.tar.zst` |
+| Windows x64 | `NuxShot-<version>-windows-x64.msix`、`-portable.zip`、`-setup.exe` |
+| Windows arm64 | `NuxShot-<version>-windows-arm64.msix`、`-portable.zip` |
+| macOS arm64 | `NuxShot-<version>-macos-arm64.zip`，内部为 `.app` bundle |
+| macOS x86_64 | `NuxShot-<version>-macos-x86_64.zip`，内部为 `.app` bundle |
+
+每个制品旁边都有同名 `.sha256` 文件，校验文件只写制品 basename，因此从 Release 下载后可以在任意目录复核。
 
 ## 发布边界
 

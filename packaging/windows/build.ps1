@@ -45,7 +45,7 @@ try {
         & $Python -X utf8 scripts/licenses.py > "$stage\THIRD-PARTY-LICENSES.txt"
     $setup = Join-Path $dist "NuxShot-$version-windows-x64-setup.exe"
     & $MakeNSIS /V2 "/DVERSION=$version" "/DSTAGE=$stage" "/DBINARY=$binary" "/DSETUP=$setup" "$PSScriptRoot\setup.nsi"
-    Get-FileHash $setup -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $setup" } |
+    Get-FileHash $setup -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $setup)" } |
         Set-Content -Encoding ascii "$setup.sha256"
     Get-Item -LiteralPath $setup
 } finally {

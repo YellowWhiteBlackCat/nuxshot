@@ -2,7 +2,19 @@
 set -euo pipefail
 artifact="${1:?usage: validate-artifact.sh FILE}"
 [[ -f "$artifact" ]] || { echo "制品不存在：$artifact" >&2; exit 1; }
-sha256sum -c "$artifact.sha256"
+if command -v sha256sum >/dev/null 2>&1; then
+    (cd "$(dirname "$artifact")" && sha256sum -c "$(basename "$artifact").sha256")
+elif command -v shasum >/dev/null 2>&1; then
+    expected="$(awk '{print $1}' "$artifact.sha256")"
+    actual="$(shasum -a 256 "$artifact" | awk '{print $1}')"
+    [[ "$expected" == "$actual" ]] || {
+        echo "SHA-256 校验失败：$artifact" >&2
+        exit 1
+    }
+else
+    echo '需要 sha256sum 或 shasum 进行制品校验' >&2
+    exit 1
+fi
 case "$artifact" in
     *.deb)
         dpkg-deb --info "$artifact" >/dev/null

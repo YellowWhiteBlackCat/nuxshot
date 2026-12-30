@@ -16,8 +16,14 @@
 - `docs/platform-windows-macos.md` 记录 Windows、macOS 和权限。
 - `docs/ci-release.md` 记录 CI、制品和发布。
 - `docs/diagnostics.md` 记录问题排查顺序。
+- `docs/isolated-compositor-testing.md` 记录隔离合成器测试的环境边界、profile、场景和清理流程。
+- `docs/acceptance-matrix.md` 记录业务、平台、桌面、版本和证据矩阵。
 - `docs/todo.md` 记录可执行任务清单。
 - `scripts/detect-environment.sh` 识别当前开发环境。
+- `scripts/run-isolated-compositor.sh` 是 Linux Wayland 默认会话验证入口。
+- `scripts/record-acceptance-environment.sh` 生成版本和环境证据清单。
+- `scripts/benchmark-capture.sh` 运行隔离截图性能基线。
+- `scripts/guard-ci-contract.sh` 和 `scripts/validate-release-assets.sh` 守护 CI 矩阵与发布完整性。
 
 ## 当前环境快照
 
@@ -39,20 +45,43 @@ scripts/detect-environment.sh
 | Linux 目标 | x86_64、aarch64 |
 | Windows 目标 | x86_64-pc-windows-msvc、aarch64-pc-windows-msvc、x86_64-pc-windows-gnu |
 | macOS 目标 | x86_64-apple-darwin、aarch64-apple-darwin |
-| 可用 Linux 工具 | grim、makepkg、clang、lld、desktop-file-validate |
-| 当前缺少 | meson、dpkg-deb、rpmbuild、linuxdeploy、appimagetool、PowerShell、Xcode |
-| 当前可以做 | Linux 核心、Wayland 诊断、协议抽象、Rust 测试、Arch 打包准备 |
+| 可用 Linux 工具 | meson、ninja、clang、lld、gcc、MinGW、makepkg、dpkg-deb、rpmbuild、grim、Weston、Hyprland、niri、wayland-info、D-Bus session、GTK4 开发模块 |
+| 当前缺少 | linuxdeploy、appimagetool、PowerShell、Xcode、codesign、notarytool、sway、labwc、虚拟 keyboard 工具 |
+| 当前可以做 | Linux 核心、Wayland 隔离协议验证、niri nested 验证、Rust 测试、deb/rpm/Arch 打包准备 |
 | 当前需要 runner | Windows MSVC、macOS 原生、Windows 签名、macOS 签名公证 |
 
 环境判断规则如下。
 
 1. `Linux + Wayland` 可以运行 Linux 核心验证和 Wayland 会话诊断。
-2. `Linux + niri` 可以验证 niri 进程、Portal、grim 和快捷键探测。
-3. 缺少 `meson` 时，不能在当前主机重建 gtk4-layer-shell，核心 Rust 代码仍可继续验证。
-4. 缺少 `dpkg-deb`、`rpmbuild`、`linuxdeploy` 或 `appimagetool` 时，包格式任务进入等待工具状态，不能修改核心架构。
+2. `Linux + niri` 可以在隔离合成器 profile 中验证 niri 进程、Wayland registry、grim 和截图协议探测。宿主 niri 不作为测试目标。
+3. `meson`、GTK4、gtk4-layer-shell、`dpkg-deb` 和 `rpmbuild` 已在当前主机可探测，Linux deb/rpm/Arch 任务可以继续。
+4. 缺少 `linuxdeploy` 或 `appimagetool` 时，只有 AppImage 任务进入等待工具状态，不能修改核心架构。
 5. Windows MSVC 构建必须在 Windows runner 验证，Linux 主机的 Rust target 只负责依赖解析和可选交叉检查。
 6. macOS 编译、签名和公证必须在 macOS runner 完成。
 7. 环境阻塞只影响对应平台任务，不能阻塞 `src/platform/core.rs`、`src/platform/sdk.rs`、host router、诊断、测试和文档。
+
+## 隔离合成器验证
+
+Linux Wayland 会话验证默认运行在独立合成器环境中。测试脚本创建私有运行目录、Wayland socket、D-Bus session、XDG 配置目录和进程组。宿主合成器只负责承载开发者桌面，不能成为测试目标。
+
+```bash
+scripts/run-isolated-compositor.sh --compositor all --scenario all
+scripts/test-desktop-bus.sh
+```
+
+当前 profile 的判断按以下规则记录。
+
+| Profile | 当前目标 | 当前状态 |
+| --- | --- | --- |
+| Weston headless | registry、seat、output、D-Bus 隔离和失败诊断 | 可运行，当前没有标准 screencopy 协议 |
+| niri nested | niri socket、screencopy、grim、NuxShot full capture | 本机隔离协议路径已通过 |
+| Hyprland headless | Aquamarine headless、screencopy、输入和截图 | 当前 headless allocator 阻塞，脚本报告 BLOCKED |
+| sway headless | wlroots headless 和截图 | 工具存在时自动加入矩阵 |
+| labwc headless | wlroots headless 和截图 | 工具存在时自动加入矩阵 |
+
+profile 无法启动时不能切换到宿主 niri，也不能把探测结果写成 session verified。脚本会保留错误摘要到标准错误并回收会话，`all` 模式继续其他 profile。
+
+长截图验证分为协议、应用和交互三个层级。协议和应用层可以在当前环境执行。交互层需要 Portal、虚拟输入协议和滚动 fixture，完成后才能把 niri 或 Hyprland 长截图标记为 `session-verified`。
 
 ## 核心架构规则
 
@@ -74,10 +103,15 @@ CaptureRequest
 CapturedFrame
 DisplayInfo
 PixelBuffer
+PixelFormat
+PixelBufferPool
 ShortcutBinding
 PlatformError
 ShortcutHealth
 BackendSelection
+BackendSelectionTrace
+ProviderAttempt
+Desktop feedback sound
 ```
 
 平台类型只能留在适配器内部。
@@ -119,6 +153,9 @@ KWin proxy
 - 当前能力集合
 - 可执行排查动作
 
+桌面反馈由 `DesktopServices` 统一提供通知和提示音。通知、提示音、保存、
+OCR 和长截图参数都必须从设置模型进入运行时，不能只停留在 UI。
+
 禁止把回退后的成功状态写成“全平台支持”。
 
 ## 截图架构
@@ -138,6 +175,10 @@ CaptureService
 ```
 
 `execute_stable()` 会在第一次成功捕获后固定 provider，长截图不会混合不同 provider。
+`CapturedFrame` 现在统一携带 `scale`、`damage`，`PixelBuffer` 统一携带
+`stride` 和 `PixelFormat`。`PixelBufferPool` 已提供有上限的 RGBA allocation
+复用契约，direct frame provider 接入时可以直接使用。grim 的区域和显示器路径
+已经直接输出 RGBA `PixelBuffer`，避免重复经过 Cairo BGRA 转换。
 
 ### 最终路径
 
@@ -183,13 +224,16 @@ CreateSession
   -> SelectSources
   -> Start
   -> OpenPipeWireRemote
-  -> PipeWire stream negotiation
-  -> frame buffer queue
-  -> stream geometry mapping
+  -> PipeWire stream node selection
+  -> raw format negotiation
+  -> mapped buffer dequeue
+  -> RGBA frame conversion
+  -> stream geometry and multi-display composition
+  -> restore-token recovery
   -> CaptureFrame
 ```
 
-必须保存和更新 restore token。每次恢复 session 后保存新 token。多显示器使用 stream metadata 计算位置、逻辑尺寸、像素尺寸和 scale。
+必须保存和更新 restore token。每次恢复 session 后保存新 token。多显示器使用 stream metadata 计算位置、逻辑尺寸、像素尺寸和 scale。公共 PipeWire adapter 统一处理 stream state、buffer mapping、格式转换、hotplug 重建和诊断。Portal 控制面与 PipeWire raw-frame adapter 通过同一个 worker session 组合，Portal provider 对业务层只暴露 `CaptureProvider`，不暴露 D-Bus、PipeWire 或 `Rc` 句柄。连续采样复用 Portal session、restricted core 和按 node 缓存的 stream，node 或几何变化时才重建。
 
 ### 多显示器模型
 
@@ -234,7 +278,9 @@ CaptureService::execute_stable(CaptureAction::Area)
 
 ### niri
 
-niri 具备 screencopy 协议时使用直接 Wayland provider。没有 screencopy 协议时使用 Portal ScreenCast + PipeWire。Portal Screenshot 只能作为兼容路径，性能数据必须通过 `NUXSHOT_PROFILE_CAPTURE=1` 记录。
+niri 当前仍通过 grim/KWin bridge 或 Portal 兼容路径捕获。进程内
+`wlr-screencopy`、`ext-image-copy-capture` 和 Portal ScreenCast + PipeWire
+属于下一阶段实现，性能数据必须通过 `NUXSHOT_PROFILE_CAPTURE=1` 记录。
 
 ### Hyprland
 
@@ -255,17 +301,18 @@ Hyprland 优先使用 ext-image-copy 或 wlr-screencopy。grim 作为过渡 brid
 ### 当前接口
 
 `ShortcutProvider` 是统一入口。Linux 由 Portal GlobalShortcuts 和 KDE KGlobalAccel 组成组合 provider。
+接口已经增加 `detected_backend()`，`register()` 仍然返回统一的
+`PlatformError`。listener 由 provider 返回 `JoinHandle`，由
+`ShortcutSupervisor` 负责生命周期。
 
 ### 最终接口
 
 ```rust
 pub trait ShortcutProvider: Send + Sync {
     fn id(&self) -> &'static str;
-    fn register(&self, bindings: &[ShortcutBinding])
-        -> Result<ShortcutRegistration, PlatformError>;
+    fn detected_backend(&self) -> &'static str;
+    fn register(&self, bindings: &[ShortcutBinding]) -> Result<(), PlatformError>;
     fn unregister(&self) -> Result<(), PlatformError>;
-    fn events(&self) -> Result<ShortcutEventStream, PlatformError>;
-    fn health(&self) -> ShortcutHealth;
 }
 ```
 
@@ -278,7 +325,9 @@ pub trait ShortcutProvider: Send + Sync {
 
 ### ShortcutSupervisor
 
-新增 supervisor 管理以下生命周期。
+当前已实现一个平台无关的 listener supervisor，负责健康状态、自动重连和 UI 回传。Provider 继续拥有原生注册和消息流，supervisor 不把平台类型泄漏到业务层。
+
+当前 supervisor 管理以下生命周期。
 
 1. 连接 provider。
 2. 注册 bindings。
@@ -286,7 +335,7 @@ pub trait ShortcutProvider: Send + Sync {
 4. 将事件转成业务 action。
 5. 监测 listener 退出。
 6. 发送健康状态到 UI。
-7. 按策略重连。
+7. 按指数退避最多连续尝试三次重新注册和重建 listener。
 8. 回退时保留完整错误链。
 
 ### Linux provider 顺序
@@ -330,6 +379,8 @@ registered_backend
 listener_health
 fallback_reason
 ```
+
+单独运行 `nuxshot diagnose` 时，`registered_backend` 为空，`listener_health.state` 为 `NotStarted`。控制中心启动快捷键服务后，才会报告 `Registered` 或 `Disconnected`。
 
 单独启动 `nuxshot diagnose` 时不能把“检测到 Portal 接口”误写成“本次注册成功”。
 

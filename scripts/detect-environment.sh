@@ -31,6 +31,7 @@ import json
 import os
 import platform
 import shutil
+import subprocess
 import sys
 
 (
@@ -52,8 +53,26 @@ tool_names = [
     "gcc", "x86_64-w64-mingw32-gcc", "clang-cl", "lld-link", "makepkg", "rpmbuild",
     "dpkg-deb", "appimagetool", "linuxdeploy", "pwsh", "powershell.exe",
     "xcodebuild", "codesign", "notarytool", "grim", "busctl", "desktop-file-validate",
+    "g-ir-scanner", "g-ir-compiler", "weston", "hyprland", "niri", "sway", "labwc",
+    "cage", "dbus-run-session", "wayland-info", "wtype", "ydotool",
 ]
 tools = {name: shutil.which(name) for name in tool_names}
+
+pkg_config_modules = [
+    "gtk4", "gtk4-layer-shell-0", "graphene-1.0", "pango", "pangocairo", "cairo",
+    "wayland-client",
+]
+pkg_config_modules_ready = {}
+for module in pkg_config_modules:
+    if tools["pkg-config"] is None:
+        pkg_config_modules_ready[module] = False
+        continue
+    pkg_config_modules_ready[module] = subprocess.run(
+        [tools["pkg-config"], "--exists", module],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    ).returncode == 0
 
 def target_list(value):
     return [item for item in value.split(",") if item]
@@ -71,6 +90,14 @@ if is_linux:
     ready.append("linux-core-development")
     if is_wayland:
         ready.append("wayland-session")
+    if tools["weston"] and tools["dbus-run-session"]:
+        ready.append("isolated-wayland-compositor-harness")
+    else:
+        blockers.append({
+            "scope": "linux-session",
+            "item": "isolated Wayland compositor harness",
+            "reason": "weston and dbus-run-session are both required",
+        })
     if tools["meson"] is None:
         blockers.append({"scope": "linux", "item": "gtk4-layer-shell", "reason": "meson is unavailable"})
     if tools["dpkg-deb"] is None:
@@ -79,6 +106,13 @@ if is_linux:
         blockers.append({"scope": "linux-packaging", "item": "rpm", "reason": "rpmbuild is unavailable"})
     if tools["appimagetool"] is None and tools["linuxdeploy"] is None:
         blockers.append({"scope": "linux-packaging", "item": "AppImage", "reason": "linuxdeploy and appimagetool are unavailable"})
+    missing_pkg_config = [module for module, available in pkg_config_modules_ready.items() if not available]
+    if missing_pkg_config:
+        blockers.append({
+            "scope": "linux-development",
+            "item": "pkg-config development modules",
+            "reason": ", ".join(missing_pkg_config),
+        })
 else:
     blockers.append({"scope": "linux", "item": "native Linux validation", "reason": "current host is not Linux"})
 
@@ -113,6 +147,11 @@ result = {
         "targets": targets,
     },
     "tools": tools,
+    "pkg_config_modules": pkg_config_modules_ready,
+    "isolated_compositors": [
+        name for name in ["weston", "hyprland", "niri", "sway", "labwc"]
+        if tools[name] is not None
+    ],
     "ready": ready,
     "blockers": blockers,
     "policy": {

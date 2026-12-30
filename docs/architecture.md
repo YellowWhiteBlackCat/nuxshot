@@ -196,13 +196,19 @@ healthy but incomplete boundary:
 - **Healthy**: data-only capture contracts, typed platform errors, capability
   grants, one session router, and protocol-specific providers are in place.
 - **Implemented**: sandbox detection, `MYSHOT_BACKEND` overrides, Wayland
-  Registry capability probing, `BackendCaps`, native X11 routing with EWMH
-  frame extents, per-output frame cropping with scale metadata, compositor
-  enhancement fallback, and portal-first global shortcut selection.
-- **Remaining by design**: in-process `ext-image-copy-capture-v1` and
-  `zwlr-screencopy` buffer bindings are Phase 2 work; the current protocol
-  route uses the `grim` protocol client bridge. ScreenCast+PipeWire streaming
-  remains Phase 3 for persistent window/region frames and long capture.
+  Registry capability probing through `wayland-client`, `BackendCaps`, native
+  X11 routing with EWMH frame extents, per-output frame cropping with scale
+  metadata, in-process wlroots `zwlr-screencopy` + wl_shm capture for the
+  supported single-output targets, compositor enhancement fallback, and
+  portal-first global shortcut selection.
+- **Remaining by design**: `ext-image-copy-capture-v1` and direct multi-output
+  frame composition are still next steps. ScreenCast+PipeWire now has a shared
+  stream, buffer and conversion adapter. Portal PipeWire capture runs through a
+  dedicated worker thread. The worker keeps the Portal session, restricted
+  PipeWire core and stream lifecycle together, while the application sees only
+  `CaptureProvider` requests and `CapturedFrame` values. This avoids creating a
+  new permission session for every long-screenshot sample. Real Portal remote
+  session, hotplug and long-capture performance evidence remain open.
 - **Validation**: code-level compatibility is implemented, but real GNOME,
   KDE, niri and UKUI/Kylin sessions are still required before claiming
   hardware-level completion.
@@ -242,9 +248,9 @@ window can always read or place pixels.
 ## Incremental migration plan
 
 1. Keep the current host/provider contracts as the stable seam.
-2. Replace the `grim` bridge with direct wlroots
-   `ext-image-copy-capture-v1`/`wlr-screencopy` buffer bindings behind the
-   Wayland provider.
+2. Extend the existing direct wlroots `wlr-screencopy` provider with
+   multi-output composition and add `ext-image-copy-capture-v1` bindings
+   behind the Wayland provider.
 3. Add ScreenCast Portal + PipeWire for continuous window/region frames and
    long capture without repeated still-image requests.
 4. Move Wayland clipboard ownership into a host-owned lifetime service.
@@ -274,6 +280,8 @@ without pretending that their capture and permission models are identical.
 ## Cross-platform completion contract
 
 The complete implementation plan, environment detection policy and acceptance matrix live in `docs/cross-platform-master-plan.md`. The actionable queue lives in `docs/todo.md`.
+
+`src/platform/shortcut_supervisor.rs` owns platform-neutral shortcut listener health and retry lifecycle. Providers continue to own their native registration and event stream. A listener disconnect enters `Degraded`, attempts provider re-registration with exponential backoff, and becomes `Disconnected` only after the retry policy is exhausted.
 
 The platform-independent core must continue moving when the current host lacks a native SDK. Capture contracts, stable provider sessions, frame metadata, shortcut health, supervisor lifecycle, backend selection, diagnostics and provider mocks are environment-independent work.
 

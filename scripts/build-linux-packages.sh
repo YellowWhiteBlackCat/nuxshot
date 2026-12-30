@@ -308,7 +308,7 @@ for format in "${requested_formats[@]}"; do
     esac
 done
 for artifact in "${artifacts[@]}"; do
-    sha256sum "$artifact" > "$artifact.sha256"
+    (cd "$(dirname "$artifact")" && sha256sum "$(basename "$artifact")" > "$(basename "$artifact").sha256")
 done
 printf '%s\n' "已生成 ${#artifacts[@]} 个 Linux 制品："
 printf '  %s\n' "${artifacts[@]}"

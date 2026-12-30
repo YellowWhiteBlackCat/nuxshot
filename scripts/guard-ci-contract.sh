@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Static guard for the cross-platform build matrix. It intentionally checks
+# the workflow source instead of claiming that a runner has already produced
+# an artifact. Runtime build and install validation remains in CI itself.
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+workflow="$root/.github/workflows/ci.yml"
+python3 - "$workflow" "$root/Cargo.toml" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+workflow = Path(sys.argv[1]).read_text(encoding="utf-8")
+cargo = Path(sys.argv[2]).read_text(encoding="utf-8")
+
+required_fragments = {
+    "check job": "  check:\n",
+    "linux package job": "  linux-packages:\n",
+    "windows build job": "  windows-build:\n",
+    "macOS build job": "  macos-build:\n",
+    "release job": "  release:\n",
+    "Rust 1.101 toolchain": "dtolnay/rust-toolchain@1.101.0",
+    "Rust edition 2024": 'edition = "2024"',
+    "Rust minimum version": 'rust-version = "1.101"',
+    "locked check": "cargo check --locked",
+    "locked tests": "cargo test --locked",
+    "format check": "cargo fmt --all -- --check",
+    "PipeWire guard": "scripts/guard-pipewire-contract.sh",
+    "CI guard": "scripts/guard-ci-contract.sh",
+    "Linux deb": "--format deb,rpm,appimage",
+    "Linux Arch": "--format arch",
+    "Linux artifact validation": "scripts/validate-artifact.sh",
+    "AppImage latest release": "releases/latest/download/linuxdeploy-${APPIMAGE_ARCH}.AppImage",
+    "Windows MSIX": "packaging/windows/build-msix.ps1",
+    "Windows NSIS": "packaging/windows/build.ps1",
+    "macOS app": "packaging/macos/build-app.sh",
+    "release artifact download": "actions/download-artifact@v4",
+    "release asset validator": "scripts/validate-release-assets.sh",
+    "release write permission": "      contents: write",
+}
+
+missing = [label for label, fragment in required_fragments.items() if fragment not in workflow + cargo]
+
+expected_targets = {
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+}
+targets = set(re.findall(r"(?:x86_64|aarch64)(?:-unknown-linux-gnu|-pc-windows-msvc|-apple-darwin)", workflow))
+missing_targets = sorted(expected_targets - targets)
+
+matrix_artifacts = {
+    "linux x86_64": "name: linux-${{ matrix.arch }}",
+    "Windows matrix": "name: windows-${{ matrix.arch }}",
+    "macOS matrix": "name: macos-${{ matrix.arch }}",
+}
+missing_artifacts = [label for label, fragment in matrix_artifacts.items() if fragment not in workflow]
+
+if missing or missing_targets or missing_artifacts:
+    for item in missing:
+        print(f"CI_CONTRACT_MISSING {item}", file=sys.stderr)
+    for target in missing_targets:
+        print(f"CI_CONTRACT_MISSING target {target}", file=sys.stderr)
+    for item in missing_artifacts:
+        print(f"CI_CONTRACT_MISSING artifact matrix {item}", file=sys.stderr)
+    raise SystemExit(1)
+
+print("PASS CI and release contract guard")
+PY

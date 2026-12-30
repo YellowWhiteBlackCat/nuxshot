@@ -45,5 +45,9 @@ if [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
 fi
 archive="$PWD/dist/NuxShot-$version-macos-$arch.zip"
 ditto -c -k --sequesterRsrc --keepParent "$bundle" "$archive" >/dev/null
-sha256sum "$archive" > "$archive.sha256"
+if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$archive" | sed "s#  .*#  $(basename "$archive")#" > "$archive.sha256"
+else
+    sha256sum "$archive" | sed "s#  .*#  $(basename "$archive")#" > "$archive.sha256"
+fi
 printf '%s\n' "$archive"

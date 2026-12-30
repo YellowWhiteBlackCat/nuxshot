@@ -16,10 +16,38 @@ NuxShot 是跨平台截图、标注、OCR、条码识别和贴图工具。
 - `docs/platform-windows-macos.md` 定义 Windows 与 macOS 的能力边界和打包要求。
 - `docs/ci-release.md` 定义 CI、制品、架构和发布流程。
 - `docs/diagnostics.md` 定义问题排查顺序和诊断输出。
+- `docs/isolated-compositor-testing.md` 定义隔离合成器实验环境、profile、真实操作场景和清理流程。
+- `docs/acceptance-matrix.md` 定义业务、平台、桌面、版本、证据和验收等级矩阵。
+- `docs/performance-benchmark.md` 定义隔离截图性能基线、指标、输出和清理规则。
+- `docs/dependency-audit.md` 记录成熟 Rust 封装、原生边界例外和替换条件。
 - `scripts/detect-environment.sh` 输出当前开发环境快照和阻塞项。
+- `scripts/run-isolated-compositor.sh` 是 Linux Wayland 的默认会话验证入口。
+- `scripts/test-desktop-bus.sh` 是 Portal、Notifications 和 KGlobalAccel mock 的独立合约 smoke 入口。
+- `scripts/guard-pipewire-contract.sh` 守护 Portal session 复用、PipeWire worker 线程、尺寸协商和 buffer dequeue 契约。
+- `scripts/run-isolated-compositor.sh --scenario screencast` 是 Portal ScreenCast 到 PipeWire remote FD 的隔离控制面 smoke 入口。
+- `scripts/record-acceptance-environment.sh` 生成带版本、commit、桌面和工具链的验收清单。
+- `scripts/benchmark-capture.sh` 是截图性能验收入口，默认使用真实 Portal/PipeWire 路径，不使用 D-Bus mock。
+- `scripts/guard-ci-contract.sh` 守护 CI 目标矩阵、制品矩阵、Rust 版本和发布权限。
 - 目录内的 `AGENTS.md` 只补充该目录的局部规则，不能重复根目录内容。
 
 修改平台行为时，必须同步更新对应文档和验证命令。
+
+## 隔离合成器默认路径
+
+- Linux Wayland 的会话测试默认运行在 `scripts/run-isolated-compositor.sh` 创建的私有环境中。
+- 测试必须使用私有 `XDG_RUNTIME_DIR`、私有 Wayland socket、私有 D-Bus session 和私有 XDG 配置目录。
+- 禁止把宿主 niri、Hyprland、GNOME、KDE 或其他合成器当作自动化测试目标。
+- Weston headless 是基础 profile。niri、Hyprland、sway 和 labwc 由各自 profile 决定使用嵌套或原生 headless backend。
+- profile 启动失败必须报告 `BLOCKED` 和原始日志，不能改用宿主合成器伪造通过。
+- 每个 profile 结束时必须回收自己创建的进程组、Wayland socket、D-Bus session 和临时目录。
+- 截图、通知、快捷键、窗口输入和长截图场景都必须记录实际 profile 与实际 backend。
+
+默认验证命令如下。
+
+```bash
+scripts/detect-environment.sh
+scripts/run-isolated-compositor.sh --compositor all --scenario all
+```
 
 开始任何跨平台任务前先运行 `scripts/detect-environment.sh`。环境变化不改变核心架构方向。当前主机无法验证的平台任务必须进入 `docs/todo.md` 的对应环境队列，不能把核心实现标记为阻塞。
 
@@ -47,11 +75,12 @@ NuxShot 是跨平台截图、标注、OCR、条码识别和贴图工具。
 
 - 项目工具链固定为 Rust `1.101.0`，源码使用 Rust `2024` edition。
 - 直接依赖使用当前稳定版本，受到上游兼容约束时记录原因。
+- 系统协议优先使用成熟的官方或社区 Rust 封装。当前 Linux 直接使用 `cairo-rs 0.22.11`、`gdk4-x11 0.11.5`、`gtk4-layer-shell 0.9.0`、`pipewire 0.10.1`、`wayland-client 0.31.15`、`wayland-protocols-wlr 0.3.12`、`x11rb 0.14.0` 和 `zbus 6.10.0`。通用依赖已提升到 `anyhow 1.0.105`、`serde 1.0.230`、`serde_json 1.0.157`、`tempfile 3.27.0`、`image 0.25.10`、`reqwest 0.13.6`、`sha2 0.11.3` 和 `base64 0.23.1`。新增原始 C FFI 必须写出缺少等价封装的理由，并建立替换 TODO。
 - `Cargo.lock` 必须提交。
 - 依赖升级必须运行 `cargo update`、`cargo check --locked` 和相关测试。
 - 跨大版本升级必须完成 API 迁移，不能通过回退版本掩盖编译问题。
 - Linux D-Bus 代码统一使用 zbus 6 异步 API。同步业务入口可以通过 `zbus::block_on` 过渡，但禁止恢复 `zbus::blocking`。
-- `rapidocr-core 0.3.1` 仍会传递引入 reqwest 0.12 和 sha2 0.10。NuxShot 直接依赖已经使用 reqwest 0.13 和 sha2 0.11，升级前先验证两套 API 的兼容性。
+- `rapidocr-core 0.3.1` 仍会传递引入 reqwest 0.12 和 sha2 0.10。NuxShot 直接依赖已经使用 reqwest 0.13.6 和 sha2 0.11.3，两套 API 通过当前 Linux 构建验证并存。
 
 ## 常用验证
 

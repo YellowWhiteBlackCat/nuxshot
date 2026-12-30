@@ -100,12 +100,12 @@ try {
     $output = Join-Path $dist "NuxShot-$version-windows-$arch.msix"
     if (Test-Path $output) { Remove-Item -Force $output }
     & $makeAppx.FullName pack /o /d $stage /p $output
-    Get-FileHash $output -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $output" } |
+    Get-FileHash $output -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $output)" } |
         Set-Content -Encoding ascii "$output.sha256"
     $portable = Join-Path $dist "NuxShot-$version-windows-$arch-portable.zip"
     if (Test-Path $portable) { Remove-Item -Force $portable }
     Compress-Archive -Path "$stage\nuxshot.exe", "$stage\LICENSE", "$stage\THIRD-PARTY-LICENSES.txt" -DestinationPath $portable
-    Get-FileHash $portable -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $portable" } |
+    Get-FileHash $portable -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $portable)" } |
         Set-Content -Encoding ascii "$portable.sha256"
     Get-Item -LiteralPath $output
     Get-Item -LiteralPath $portable

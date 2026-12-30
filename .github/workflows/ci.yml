@@ -11,6 +11,28 @@ permissions:
   contents: read
 
 jobs:
+  isolated-wayland:
+    name: Isolated Wayland protocol smoke
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install isolated compositor tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus-daemon weston wayland-utils libglib2.0-bin python3-gi
+      - name: Run private Weston session
+        run: scripts/run-isolated-compositor.sh --compositor weston --scenario protocols
+      - name: Run private desktop D-Bus contract smoke
+        run: scripts/test-desktop-bus.sh
+      - name: Record acceptance environment
+        run: scripts/record-acceptance-environment.sh "$RUNNER_TEMP/nuxshot-acceptance-manifest.json"
+      - name: Upload acceptance manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-wayland-acceptance-manifest
+          path: ${{ runner.temp }}/nuxshot-acceptance-manifest.json
+          if-no-files-found: error
+
   check:
     name: Check and test
     runs-on: ubuntu-24.04
@@ -21,6 +43,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.101.0
         with:
           components: rustfmt
+      - name: Static architecture and release guards
+        run: |
+          scripts/guard-pipewire-contract.sh
+          scripts/guard-ci-contract.sh
       - name: Install Linux development libraries
         run: |
           sudo apt-get update
@@ -84,7 +110,7 @@ jobs:
         run: |
           mkdir -p "$HOME/.local/bin"
           curl --fail --location --retry 3 \
-            "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${APPIMAGE_ARCH}.AppImage" \
+            "https://github.com/linuxdeploy/linuxdeploy/releases/latest/download/linuxdeploy-${APPIMAGE_ARCH}.AppImage" \
             --output "$HOME/.local/bin/linuxdeploy"
           curl --fail --location --retry 3 \
             https://github.com/linuxdeploy/linuxdeploy-plugin-gtk/releases/download/continuous/linuxdeploy-plugin-gtk.sh \
@@ -162,6 +188,24 @@ jobs:
         if: matrix.arch == 'x64'
         shell: pwsh
         run: ./packaging/windows/build.ps1 -Target '${{ matrix.target }}'
+      - name: Validate Windows hashes and archives
+        shell: pwsh
+        run: |
+          $artifacts = Get-ChildItem dist -File | Where-Object { $_.Name -notlike '*.sha256' }
+          if ($artifacts.Count -eq 0) { throw 'No Windows artifacts were produced.' }
+          foreach ($artifact in $artifacts) {
+            $hashFile = "$($artifact.FullName).sha256"
+            if (!(Test-Path $hashFile)) { throw "Missing SHA-256 file for $($artifact.Name)" }
+            $expected = ((Get-Content $hashFile -Raw) -split '\s+')[0].ToLowerInvariant()
+            $actual = (Get-FileHash $artifact.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($expected -ne $actual) { throw "SHA-256 mismatch for $($artifact.Name)" }
+            if ($artifact.Extension -eq '.zip') {
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              $archive = [System.IO.Compression.ZipFile]::OpenRead($artifact.FullName)
+              if ($archive.Entries.Count -eq 0) { throw "Empty archive $($artifact.Name)" }
+              $archive.Dispose()
+            }
+          }
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -188,6 +232,11 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Build app and archive
         run: bash packaging/macos/build-app.sh '${{ matrix.target }}'
+      - name: Validate macOS archive
+        run: |
+          for artifact in dist/*.zip; do
+            bash scripts/validate-artifact.sh "$artifact"
+          done
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -212,7 +261,7 @@ jobs:
         run: |
           mkdir -p release
           find release-assets -type f -print -exec cp '{}' release/ \;
-          test -n "$(find release -type f -not -name '*.sha256' -print -quit)"
+          bash scripts/validate-release-assets.sh release "$GITHUB_REF_NAME"
       - name: Create or update GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
