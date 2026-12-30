@@ -76,7 +76,7 @@ scripts/run-isolated-compositor.sh --compositor all --scenario all
 
 - 项目工具链固定为 Rust `1.101.0`，源码使用 Rust `2024` edition。
 - 直接依赖使用当前稳定版本，受到上游兼容约束时记录原因。
-- 系统协议优先使用成熟的官方或社区 Rust 封装。当前 Linux 直接使用 `cairo-rs 0.22.11`、`gdk4-x11 0.11.5`、`gtk4-layer-shell 0.9.0`、`pipewire 0.10.1`、`wayland-client 0.31.15`、`wayland-protocols-wlr 0.3.12`、`x11rb 0.14.0` 和 `zbus 6.11.0`。通用依赖已提升到 `anyhow 1.0.105`、`serde 1.0.230`、`serde_json 1.0.157`、`tempfile 3.27.0`、`image 0.25.10`、`reqwest 0.13.6`、`sha2 0.11.3` 和 `base64 0.23.1`。新增原始 C FFI 必须写出缺少等价封装的理由，并建立替换 TODO。
+- 系统协议优先使用成熟的官方或社区 Rust 封装。当前 Linux 直接使用 `cairo-rs 0.22.11`、`gdk4-x11 0.11.5`、`gtk4-layer-shell 0.9.0`、`pipewire 0.10.1`、`wayland-client 0.31.15`、`wayland-protocols 0.32.13`（staging `ext-image-copy-capture-v1`）、`wayland-protocols-wlr 0.3.12`、`x11rb 0.14.0` 和 `zbus 6.11.0`。通用依赖已提升到 `anyhow 1.0.105`、`serde 1.0.230`、`serde_json 1.0.157`、`tempfile 3.27.0`、`image 0.25.10`、`reqwest 0.13.6`、`sha2 0.11.3` 和 `base64 0.23.1`。新增原始 C FFI 必须写出缺少等价封装的理由，并建立替换 TODO。
 - `Cargo.lock` 必须提交。
 - 依赖升级必须运行 `cargo update`、`cargo check --locked` 和相关测试。
 - 跨大版本升级必须完成 API 迁移，不能通过回退版本掩盖编译问题。

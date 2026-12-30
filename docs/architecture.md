@@ -250,9 +250,8 @@ window can always read or place pixels.
 ## Incremental migration plan
 
 1. Keep the current host/provider contracts as the stable seam.
-2. Extend the existing direct wlroots `wlr-screencopy` provider with
-   multi-output composition and add `ext-image-copy-capture-v1` bindings
-   behind the Wayland provider.
+2. Extend the existing direct wlroots and ext-image-copy providers with
+   multi-output composition and dmabuf support behind the Wayland provider.
 3. Add ScreenCast Portal + PipeWire for continuous window/region frames and
    long capture without repeated still-image requests.
 4. Move Wayland clipboard ownership into a host-owned lifetime service.

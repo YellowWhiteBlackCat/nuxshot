@@ -14,6 +14,7 @@
 | PipeWire | `pipewire 0.10.1` | main loop、context、core、registry、stream negotiation、MAP_BUFFERS、buffer dequeue、stream health、Portal remote FD | 已接入，真实 remote frame session 待验收 |
 | libspa video/buffer | `pipewire 0.10.1` re-export | `VideoInfoRaw`、SPA raw format POD、chunk、data plane、BGRx/BGRA/RGBx/RGBA conversion boundary | 已接入 |
 | Wayland | `wayland-client 0.31.15` | Registry、output、wl_shm、事件队列 | 已接入 |
+| Wayland image copy | `wayland-protocols 0.32.13` staging | `ext-image-copy-capture-v1`、output image source、进程内 wl_shm 原始帧 | provider 已接入，真实 compositor session 待验收 |
 | wlroots | `wayland-protocols-wlr 0.3.12` | `zwlr-screencopy-v1` | 已接入 |
 | D-Bus | `zbus 6.11.0` | Portal、Notifications、GlobalShortcuts、KGlobalAccel | 已接入 |
 | X11 | `x11rb 0.14.0` | XGetImage、EWMH、窗口位置和属性 | 已接入 |
