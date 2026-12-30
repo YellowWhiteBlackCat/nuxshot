@@ -50,7 +50,7 @@ jobs:
       - name: Install Linux development libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libgtk-4-dev libgraphene-1.0-dev libx11-dev libpipewire-0.3-dev desktop-file-utils meson ninja-build libwayland-dev wayland-protocols gobject-introspection libgirepository1.0-dev valac clang lld python3
+          sudo apt-get install -y pkg-config libgtk-4-dev libgraphene-1.0-dev libx11-dev libpipewire-0.3-dev desktop-file-utils meson ninja-build libwayland-dev wayland-protocols gobject-introspection libgirepository1.0-dev valac clang lld python3 weston wayland-utils dbus-daemon python3-gi
           git clone --depth=1 https://github.com/wmww/gtk4-layer-shell.git "$RUNNER_TEMP/gtk4-layer-shell"
           meson setup "$RUNNER_TEMP/gtk4-layer-shell/build" "$RUNNER_TEMP/gtk4-layer-shell" \
             -Dexamples=false -Dtests=false -Dsmoke-tests=false --prefix=/usr
@@ -63,6 +63,10 @@ jobs:
         run: cargo check --locked
       - name: Rust tests
         run: cargo test --locked
+      - name: Build Linux smoke binary
+        run: cargo build --locked --quiet
+      - name: Portal ScreenCast response smoke
+        run: scripts/run-isolated-compositor.sh --compositor weston --scenario screencast --binary "$CARGO_TARGET_DIR/debug/nuxshot" --mock-desktop-bus
       - name: Type-check TSX
         run: |
           npm_config_cache="$RUNNER_TEMP/npm-cache" npx --yes --package typescript tsc --noEmit \
@@ -110,13 +114,14 @@ jobs:
       - name: Install AppImage tooling
         env:
           APPIMAGE_ARCH: ${{ matrix.appimage_asset }}
+          LINUXDEPLOY_GTK_REF: 87d45fbe85bfcb31d885c4c66baba34b26443997
         run: |
           mkdir -p "$HOME/.local/bin"
           curl --fail --location --retry 3 \
             "https://github.com/linuxdeploy/linuxdeploy/releases/latest/download/linuxdeploy-${APPIMAGE_ARCH}.AppImage" \
             --output "$HOME/.local/bin/linuxdeploy"
           curl --fail --location --retry 3 \
-            https://github.com/linuxdeploy/linuxdeploy-plugin-gtk/releases/download/continuous/linuxdeploy-plugin-gtk.sh \
+            "https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/${LINUXDEPLOY_GTK_REF}/linuxdeploy-plugin-gtk.sh" \
             --output "$HOME/.local/bin/linuxdeploy-plugin-gtk.sh"
           chmod +x "$HOME/.local/bin/linuxdeploy" "$HOME/.local/bin/linuxdeploy-plugin-gtk.sh"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -257,6 +262,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: release-assets

@@ -145,13 +145,24 @@ fn map_pipewire_data<'a>(
     let data_type = data.type_();
     let fd = data.fd();
     let maxsize = data.as_raw().maxsize as usize;
-    if matches!(data_type, spa::buffer::DataType::DmaBuf) && modifier != 0 {
+    let mapoffset = data.as_raw().mapoffset as u64;
+    // A DMA-BUF may expose a non-null placeholder pointer and a tiny
+    // maxsize even when its real plane is available through the fd. Prefer
+    // the fd for DMA-BUF so a one-byte placeholder cannot hide the frame.
+    if data_type != spa::buffer::DataType::DmaBuf {
+        if let Some(bytes) = data.data() {
+            return Ok(MappedPipeWireData::Borrowed(bytes));
+        }
+    }
+    if data_type == spa::buffer::DataType::DmaBuf && modifier != 0 {
         return Err(PlatformError::Unsupported(
             "non-linear PipeWire DMA-BUF modifier requires a GPU import path",
         ));
     }
-    if let Some(bytes) = data.data() {
-        return Ok(MappedPipeWireData::Borrowed(bytes));
+    if data_type == spa::buffer::DataType::MemPtr {
+        return Err(PlatformError::Unavailable(
+            "PipeWire video MemPtr data is not mapped".into(),
+        ));
     }
     if !matches!(
         data_type,
@@ -172,9 +183,10 @@ fn map_pipewire_data<'a>(
             "PipeWire video buffer has zero mapped length",
         ));
     }
-    let mapping = unsafe { MmapOptions::new().len(length).map(fd) }.map_err(|error| {
-        PlatformError::Unavailable(format!("PipeWire video buffer mmap failed: {error}"))
-    })?;
+    let mapping =
+        unsafe { MmapOptions::new().offset(mapoffset).len(length).map(fd) }.map_err(|error| {
+            PlatformError::Unavailable(format!("PipeWire video buffer mmap failed: {error}"))
+        })?;
     Ok(MappedPipeWireData::Mapped(mapping))
 }
 
@@ -186,9 +198,6 @@ pub(crate) struct PipeWireStreamCapture {
     health: Arc<Mutex<PipeWireHealth>>,
     capture_requested: Arc<AtomicBool>,
     node_id: u32,
-    position: (i32, i32),
-    stream_size: (u32, u32),
-    scale_milli: u32,
 }
 
 impl PipeWireStreamCapture {
@@ -213,7 +222,7 @@ impl PipeWireStreamCapture {
                     return Err(PlatformError::Unavailable(health.detail.clone()));
                 }
             }
-            let state = self.state.lock().map_err(|_| {
+            let mut state = self.state.lock().map_err(|_| {
                 PlatformError::Unavailable("PipeWire video state lock poisoned".into())
             })?;
             if let Some(error) = &state.error {
@@ -225,12 +234,15 @@ impl PipeWireStreamCapture {
                 }
                 return Err(PlatformError::Unavailable(error.clone()));
             }
-            if let Some(frame) = &state.frame {
+            if state.frame.is_some() {
+                let frame = state.frame.take().ok_or(PlatformError::Unavailable(
+                    "PipeWire frame disappeared while being delivered".into(),
+                ))?;
                 if let Ok(mut health) = self.health.lock() {
                     health.state = PipeWireSessionState::Streaming;
                     health.detail = format!("raw frame captured from node {}", frame.node_id);
                 }
-                return Ok(frame.clone());
+                return Ok(frame);
             }
             if started.elapsed() >= timeout {
                 let detail = match &state.stream_state {
@@ -255,19 +267,6 @@ impl PipeWireStreamCapture {
                 return Err(PlatformError::Unavailable(detail));
             }
         }
-    }
-
-    pub(crate) fn matches_geometry(
-        &self,
-        node_id: u32,
-        position: (i32, i32),
-        stream_size: (u32, u32),
-        scale_milli: u32,
-    ) -> bool {
-        self.node_id == node_id
-            && self.position == position
-            && self.stream_size == stream_size
-            && self.scale_milli == scale_milli
     }
 }
 
@@ -487,7 +486,33 @@ impl PipeWireConnection {
                     }
                     return;
                 }
-                let (offset, size, stride) = {
+                let format = state
+                    .lock()
+                    .ok()
+                    .and_then(|state| state.format)
+                    .ok_or_else(|| "PipeWire delivered a frame before video format".to_owned());
+                let format = match format {
+                    Ok(format) => format,
+                    Err(error) => {
+                        if let Ok(mut state) = state.lock() {
+                            state.error = Some(error);
+                        }
+                        return;
+                    }
+                };
+                let modifier = format.modifier();
+                let Some(video_format) = convert_video_format(format.format()) else {
+                    if let Ok(mut state) = state.lock() {
+                        state.error = Some(format!(
+                            "PipeWire negotiated unsupported video format {:?}",
+                            format.format()
+                        ));
+                    }
+                    return;
+                };
+                let width = format.size().width;
+                let height = format.size().height;
+                let (chunk_offset, chunk_size, stride) = {
                     let chunk = data.chunk();
                     (
                         chunk.offset() as usize,
@@ -501,17 +526,36 @@ impl PipeWireConnection {
                     }
                     return;
                 }
+                let Some(expected_len) = (stride as usize).checked_mul(height as usize) else {
+                    if let Ok(mut state) = state.lock() {
+                        state.error = Some("PipeWire video frame size overflow".into());
+                    }
+                    return;
+                };
+                let maxsize = data.as_raw().maxsize as usize;
+                let offset = if maxsize > 0 {
+                    chunk_offset % maxsize
+                } else {
+                    chunk_offset
+                };
+                // Some real ScreenCast streams expose a short chunk marker
+                // while the mapped plane contains the complete negotiated
+                // frame. The negotiated dimensions and stride are the
+                // authoritative byte range once the data plane can cover it.
+                let can_cover_frame = data_type == spa::buffer::DataType::DmaBuf
+                    || maxsize == 0
+                    || maxsize.saturating_sub(offset) >= expected_len;
+                let size = if chunk_size < expected_len && can_cover_frame {
+                    expected_len
+                } else {
+                    chunk_size.min(expected_len)
+                };
                 let Some(end) = offset.checked_add(size) else {
                     if let Ok(mut state) = state.lock() {
                         state.error = Some("PipeWire video buffer range overflow".into());
                     }
                     return;
                 };
-                let modifier = state
-                    .lock()
-                    .ok()
-                    .and_then(|state| state.format.map(VideoInfoRaw::modifier))
-                    .unwrap_or_default();
                 let mapped = match map_pipewire_data(data, modifier, end) {
                     Ok(mapped) => mapped,
                     Err(error) => {
@@ -531,12 +575,6 @@ impl PipeWireConnection {
                 let Ok(mut state) = state.lock() else {
                     return;
                 };
-                let Some(format) = state.format else {
-                    state.error = Some("PipeWire delivered a frame before video format".into());
-                    return;
-                };
-                let width = format.size().width;
-                let height = format.size().height;
                 let Ok(pixels) = convert_video_frame(
                     format.format(),
                     width,
@@ -545,12 +583,17 @@ impl PipeWireConnection {
                     &bytes[offset..end],
                 ) else {
                     state.error = Some(format!(
-                        "PipeWire video frame conversion failed for {:?} {}x{} stride={} bytes={}",
+                        "PipeWire video frame conversion failed for {:?} {}x{} stride={} bytes={} expected={} data_type={data_type:?} maxsize={} offset={} modifier={} mapped={}",
                         format.format(),
                         width,
                         height,
                         stride,
-                        size
+                        size,
+                        expected_len,
+                        maxsize,
+                        offset,
+                        modifier,
+                        bytes.len()
                     ));
                     return;
                 };
@@ -561,7 +604,7 @@ impl PipeWireConnection {
                 }
                 state.frame = Some(PipeWireFrame {
                     pixels,
-                    format: convert_video_format(format.format()).unwrap(),
+                    format: video_format,
                     source_stride: stride as u32,
                     modifier: format.modifier(),
                     node_id,
@@ -609,9 +652,6 @@ impl PipeWireConnection {
             health: Arc::clone(&self.health),
             capture_requested,
             node_id,
-            position,
-            stream_size,
-            scale_milli: scale_to_milli(scale),
         })
     }
 

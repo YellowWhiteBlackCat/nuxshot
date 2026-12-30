@@ -39,6 +39,10 @@ scripts/benchmark-capture.sh --compositor niri --provider nuxshot --frames 60
   "p50_ms": 0.0,
   "p95_ms": 0.0,
   "peak_rss_kib": 0,
+  "cpu_count": 16,
+  "load_average_1m": 0.0,
+  "load_per_cpu": 0.0,
+  "contention_warning": false,
   "health": {
     "frames_captured": 0,
     "buffers_dequeued": 0,
@@ -59,10 +63,13 @@ scripts/benchmark-capture.sh --compositor niri --provider nuxshot --frames 60
 - 采样次数和采样间隔
 - average、P50、P95、峰值 RSS
 - PipeWire frame、dequeue、copy 计数
+- CPU 数量、1 分钟 load average、每 CPU load 和 contention warning
 - 是否经过 PNG 编解码
 - 原始日志和失败原因
 
 在没有真实 Portal remote、真实 PipeWire graph 或真实 compositor session 时，只能记录 `contract-verified`、`isolated-verified` 或 `BLOCKED`。性能门槛由目标平台基线决定，当前阶段先保证测量链完整，再为每个 compositor 建立可比较的门槛。
+
+当 `contention_warning=true` 或每 CPU load 大于 1 时，结果只能作为诊断数据，不能作为性能门槛证据。宿主有受保护的高负载服务时，脚本只记录负载并把结果标为污染，不能停止、重启或修改该服务。
 
 ## 资源清理
 

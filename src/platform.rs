@@ -42,6 +42,9 @@ pub mod linux_shortcuts;
 #[cfg(target_os = "linux")]
 #[path = "platform/linux_tray.rs"]
 pub mod linux_tray;
+#[cfg(target_os = "linux")]
+#[path = "platform/portal_request.rs"]
+pub(crate) mod portal_request;
 
 #[cfg(target_os = "macos")]
 #[path = "platform/macos.rs"]

@@ -90,10 +90,13 @@ scripts/detect-environment.sh
 - [x] 让 format negotiation 使用 Portal stream size，并固定 linear modifier 以保证 MAP_BUFFERS 可映射
 - [x] 将临时 dequeue 空 buffer 视为可恢复状态，并在 timeout 诊断中报告 stream state 和计数
 - [x] 拒绝重复的 Portal stream node 匹配，避免把 stale graph 误映射到错误显示器
+- [x] 统一 Portal Response 订阅顺序，修复快速响应导致的 ScreenCast、Screenshot、GlobalShortcuts 假性超时
 - [x] 增加 `scripts/guard-pipewire-contract.sh` 守护 session 复用和 raw-frame 公共边界
-- [ ] 在真实 Portal remote 上完成 stream node、format、buffer、hotplug session 验收
+- [x] PipeWire 单帧交付和单 stream 合成移除不必要的整帧 clone
+- [x] 在真实 niri Portal remote 上完成 stream node、format、buffer 和首帧 session 验收
+- [ ] 在真实 Portal remote 上完成 node remove、显示器 hotplug 和恢复 session 验收
 - [ ] 运行 Portal ScreenCast + PipeWire 长截图性能对比并记录 P50/P95、峰值 RSS 和复制次数
-- [ ] 在真实 Portal remote 上运行 `scripts/benchmark-capture.sh --provider pipewire`
+- [x] 在真实 niri Portal remote 上运行 `scripts/benchmark-capture.sh --provider pipewire`，debug 结果已记录，release 结果待采集
 
 ### Shortcut supervisor
 
@@ -148,6 +151,12 @@ scripts/detect-environment.sh
 - [ ] 安装 linuxdeploy GTK plugin
 - [ ] 生成真实 deb、rpm、AppImage、Arch 制品
 - [ ] 执行目标发行版安装 smoke test
+
+## CI 修复记录
+
+- [x] 无宿主 D-Bus session 时隔离脚本重入保留完整参数
+- [x] AppImage GTK plugin 改用固定源码提交，移除失效的 `continuous` release URL
+- [x] 隔离脚本支持私有 xdg-desktop-portal-wlr、PipeWire 和真实 Portal 控制面
 
 ## ENVIRONMENT Windows
 

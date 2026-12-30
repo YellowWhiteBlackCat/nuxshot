@@ -19,9 +19,11 @@ Linux 当前环境先运行 `scripts/detect-environment.sh`。niri、Hyprland、
 - Portal 作为沙箱和协议缺失时的能力回退。
 
 Portal ScreenCast 的控制面 adapter 已经实现 CreateSession、SelectSources、Start、
-Response、OpenPipeWireRemote 和 Close。PipeWire remote core 通过官方 Rust binding 接入，并通过 registry sync barrier 枚举 remote node。`PortalPipeWireConnection` 现在按 Portal stream descriptor 精确选择 node，协商 BGRx、BGRA、RGBx、RGBA，使用 `MAP_BUFFERS` dequeue buffer，校验 chunk offset、size、stride 和数据范围，直接使用已映射的 MemPtr，必要时 mmap MemFd 或 linear DMA-BUF，再统一转换为 RGBA `PixelBuffer`。非线性 DMA-BUF modifier 明确返回 GPU import 未实现，避免把 tiled layout 当作线性像素读取。帧同时携带 node id、position、logical size、scale、modifier、stride、timestamp、source id 和 restore token。`PortalPipeWireSession` 负责保存 restore token、报告健康状态，并在断线后重新执行 Start、OpenPipeWireRemote、node enumeration 和 format negotiation。`PortalPipeWireCapture` 通过专用 `nuxshot-pipewire-capture` worker 复用一个 Portal session 和 restricted PipeWire core，连续采样不会每帧重新申请 ScreenCast 权限。worker 是唯一持有 PipeWire `Rc` 句柄的线程，业务线程只通过 `CaptureProvider` 收发平台无关的帧。
+Response、OpenPipeWireRemote 和 Close。Screenshot、ScreenCast 与 GlobalShortcuts 的
+Response 等待统一由 `portal_request` 公共层负责。它在请求方法前注册 match stream，
+按 request object path 过滤信号，并在 10 秒后返回带阶段信息的错误。PipeWire remote core 通过官方 Rust binding 接入，并通过 registry sync barrier 枚举 remote node。`PortalPipeWireConnection` 现在按 Portal stream descriptor 精确选择 node，协商 BGRx、BGRA、RGBx、RGBA，使用 `MAP_BUFFERS` dequeue buffer，校验 chunk offset、size、stride 和数据范围，直接使用已映射的 MemPtr，必要时 mmap MemFd 或 linear DMA-BUF，再统一转换为 RGBA `PixelBuffer`。非线性 DMA-BUF modifier 明确返回 GPU import 未实现，避免把 tiled layout 当作线性像素读取。帧同时携带 node id、position、logical size、scale、modifier、stride、timestamp、source id 和 restore token。`PortalPipeWireSession` 负责保存 restore token、报告健康状态，并在断线后重新执行 Start、OpenPipeWireRemote、node enumeration 和 format negotiation。`PortalPipeWireCapture` 通过专用 `nuxshot-pipewire-capture` worker 复用一个 Portal session 和 restricted PipeWire core，连续采样不会每帧重新申请 ScreenCast 权限。worker 是唯一持有 PipeWire `Rc` 句柄的线程，业务线程只通过 `CaptureProvider` 收发平台无关的帧。
 
-代码级 raw-frame contract 已完成。真实 `xdg-desktop-portal`、PipeWire graph、多显示器 hotplug 和长截图性能仍必须在隔离合成器 session 中验收，不能把 mock D-Bus 的 FD smoke 当作真实帧证据。
+代码级 raw-frame contract 已完成。真实 niri 隔离 session 已通过 `xdg-desktop-portal`、PipeWire graph、node selection、linear DMA-BUF 首帧映射和 RGBA 转换。多显示器 hotplug、滚动拼接和 release 性能仍必须继续验收，不能把 mock D-Bus 的 FD smoke 当作真实帧证据。
 
 ## 全局快捷键
 

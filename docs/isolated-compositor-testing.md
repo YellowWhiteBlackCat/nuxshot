@@ -35,7 +35,7 @@ scripts/run-isolated-compositor.sh --compositor weston --scenario protocols
 
 `diagnose`、`capture` 和 `all` 默认会在该私有 D-Bus 中启动
 `scripts/mock-desktop-bus.py`。它提供 Portal GlobalShortcuts、Screenshot、
-ScreenCast、Notifications 和 KDE KGlobalAccel 的最小可测试接口，并把调用记录到本次临时目录。
+ScreenCast、Notifications 和 KDE KGlobalAccel 的最小可测试接口，并把调用记录到本次临时目录。Portal request smoke 会覆盖快速 idle Response，防止订阅时序回归。
 需要观察没有 Portal 的失败路径时，可以显式传入
 `--no-mock-desktop-bus`。
 
@@ -51,6 +51,10 @@ ScreenCast、Notifications 和 KDE KGlobalAccel 的最小可测试接口，并�
 | `all` | 按顺序执行协议、诊断和截图场景 |
 
 `diagnose`、`capture` 和 `all` 场景会编译当前 Linux 二进制。`protocols` 场景只启动合成器和协议探测，不触发 Cargo 编译。编译 target 位于本次临时目录，不写入仓库 `target/`。已有二进制可以通过 `--binary` 传入。
+
+脚本在没有宿主 D-Bus session 时会先通过 `dbus-run-session` 重新进入一次。重入使用启动时保存的完整参数数组，因此 `--compositor`、`--scenario`、尺寸和 benchmark 参数不会在 CI 或裸终端环境中丢失。该路径由 `scripts/guard-ci-contract.sh` 静态守护。
+
+需要真实 Portal/PipeWire 时，可以将解包后的 `xdg-desktop-portal-wlr` 根目录传给 `--portal-backend-root`。脚本会启动私有 PipeWire、私有 wlr portal backend 和私有 `xdg-desktop-portal`，并把 `chooser_type=none`、线性 modifier 和 30 FPS 写入私有配置。该模式仍然使用隔离 Wayland socket、D-Bus session、XDG 目录和进程组。
 
 ## 隔离边界
 

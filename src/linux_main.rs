@@ -466,6 +466,14 @@ fn screencast_benchmark(
                     .and_then(|value| value.parse::<u64>().ok())
             })
         });
+    let cpu_count = std::thread::available_parallelism()
+        .map(|value| value.get())
+        .unwrap_or(1);
+    let load_average_1m = std::fs::read_to_string("/proc/loadavg")
+        .ok()
+        .and_then(|value| value.split_whitespace().next()?.parse::<f64>().ok());
+    let load_per_cpu = load_average_1m.map(|value| value / cpu_count as f64);
+    let contention_warning = load_per_cpu.is_some_and(|value| value > 1.0);
     println!(
         "{}",
         serde_json::json!({
@@ -479,6 +487,10 @@ fn screencast_benchmark(
             "p50_ms": percentile(0.50),
             "p95_ms": percentile(0.95),
             "peak_rss_kib": peak_rss_kib,
+            "cpu_count": cpu_count,
+            "load_average_1m": load_average_1m,
+            "load_per_cpu": load_per_cpu,
+            "contention_warning": contention_warning,
             "health": session.health(),
         })
     );

@@ -38,6 +38,7 @@ base64 = "0.23.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cairo-rs = { version = "0.22.11", features = ["png"] }
+async-io = "2.7.0"
 gdk4-x11 = "0.11.5"
 gtk4-layer-shell = "0.9.0"
 nsh-platform-linux = { version = "=0.11.1", default-features = false, features = ["js"] }
@@ -49,7 +50,7 @@ pipewire = "0.10.1"
 wayland-client = "0.31.15"
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 x11rb = { version = "0.14.0", features = ["image"] }
-zbus = { version = "6.10.0", default-features = false, features = ["default-rt", "proxy"] }
+zbus = { version = "6.11.0", default-features = false, features = ["default-rt", "proxy"] }
 
 [target.'cfg(any(target_os = "linux", windows))'.build-dependencies]
 nsh-base = { version = "=0.11.1", default-features = false }

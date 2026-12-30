@@ -14,6 +14,7 @@ timeout_ms=2000
 binary=""
 width=1280
 height=720
+portal_backend_root="${NUXSHOT_PORTAL_BACKEND_ROOT:-}"
 
 usage() {
     cat <<'USAGE'
@@ -25,6 +26,8 @@ usage() {
   --interval-ms MS        grim/nuxshot 采样间隔，默认 100
   --timeout-ms MS         PipeWire 单帧超时，默认 2000
   --binary PATH           使用已有 Linux nuxshot 二进制
+  --portal-backend-root PATH
+                          使用解包后的 xdg-desktop-portal-wlr 做真实 PipeWire 验收
   --width PIXELS          虚拟输出宽度，默认 1280
   --height PIXELS         虚拟输出高度，默认 720
 USAGE
@@ -38,6 +41,7 @@ while [[ $# -gt 0 ]]; do
         --interval-ms) interval_ms="${2:?--interval-ms 需要值}"; shift 2 ;;
         --timeout-ms) timeout_ms="${2:?--timeout-ms 需要值}"; shift 2 ;;
         --binary) binary="${2:?--binary 需要值}"; shift 2 ;;
+        --portal-backend-root) portal_backend_root="${2:?--portal-backend-root 需要值}"; shift 2 ;;
         --width) width="${2:?--width 需要值}"; shift 2 ;;
         --height) height="${2:?--height 需要值}"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
@@ -62,5 +66,8 @@ args=(
 )
 if [[ -n "$binary" ]]; then
     args+=(--binary "$binary")
+fi
+if [[ -n "$portal_backend_root" ]]; then
+    args+=(--portal-backend-root "$portal_backend_root")
 fi
 exec "$root/scripts/run-isolated-compositor.sh" "${args[@]}"

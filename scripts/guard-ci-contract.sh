@@ -7,13 +7,15 @@ set -Eeuo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 workflow="$root/.github/workflows/ci.yml"
-python3 - "$workflow" "$root/Cargo.toml" <<'PY'
+isolated="$root/scripts/run-isolated-compositor.sh"
+python3 - "$workflow" "$root/Cargo.toml" "$isolated" "$root/packaging/windows/build-msix.ps1" <<'PY'
 from pathlib import Path
 import re
 import sys
 
 workflow = Path(sys.argv[1]).read_text(encoding="utf-8")
 cargo = Path(sys.argv[2]).read_text(encoding="utf-8")
+isolated = Path(sys.argv[3]).read_text(encoding="utf-8")
 
 required_fragments = {
     "check job": "  check:\n",
@@ -29,14 +31,17 @@ required_fragments = {
     "format check": "cargo fmt --all -- --check",
     "PipeWire guard": "scripts/guard-pipewire-contract.sh",
     "CI guard": "scripts/guard-ci-contract.sh",
+    "Portal response smoke": "Portal ScreenCast response smoke",
     "Linux deb": "--format deb,rpm,appimage",
     "Linux Arch": "--format arch",
     "Linux artifact validation": "scripts/validate-artifact.sh",
     "AppImage latest release": "releases/latest/download/linuxdeploy-${APPIMAGE_ARCH}.AppImage",
+    "AppImage GTK plugin pinned source": "raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/${LINUXDEPLOY_GTK_REF}/linuxdeploy-plugin-gtk.sh",
     "Windows MSIX": "packaging/windows/build-msix.ps1",
     "Windows NSIS": "packaging/windows/build.ps1",
     "macOS app": "packaging/macos/build-app.sh",
     "release artifact download": "actions/download-artifact@v4",
+    "release checkout": "actions/checkout@v4",
     "release asset validator": "scripts/validate-release-assets.sh",
     "release write permission": "      contents: write",
 }
@@ -68,6 +73,20 @@ if missing or missing_targets or missing_artifacts:
         print(f"CI_CONTRACT_MISSING target {target}", file=sys.stderr)
     for item in missing_artifacts:
         print(f"CI_CONTRACT_MISSING artifact matrix {item}", file=sys.stderr)
+    raise SystemExit(1)
+
+required_isolated = (
+    'original_args=("$@")',
+    '"${original_args[@]}"',
+    "--portal-backend-root",
+    'PIPEWIRE_REMOTE=pipewire-0',
+    'xdg-desktop-portal-wlr',
+)
+if any(fragment not in isolated for fragment in required_isolated):
+    print(
+        "CI_CONTRACT_MISSING isolated compositor argument preservation across D-Bus re-exec",
+        file=sys.stderr,
+    )
     raise SystemExit(1)
 
 print("PASS CI and release contract guard")

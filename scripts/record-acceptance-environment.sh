@@ -60,8 +60,12 @@ manifest = {
     "session": {
         "type": os.environ.get("XDG_SESSION_TYPE"),
         "desktop": os.environ.get("XDG_CURRENT_DESKTOP"),
+        "isolated_compositor": os.environ.get("NUXSHOT_ISOLATED_COMPOSITOR"),
         "wayland_display": os.environ.get("WAYLAND_DISPLAY"),
         "x11_display": os.environ.get("DISPLAY"),
+        "pipewire_remote": os.environ.get("PIPEWIRE_REMOTE"),
+        "pipewire_runtime_dir": os.environ.get("PIPEWIRE_RUNTIME_DIR"),
+        "portal_backend_root": os.environ.get("NUXSHOT_PORTAL_BACKEND_ROOT"),
     },
     "tools": {
         name: executable(name)

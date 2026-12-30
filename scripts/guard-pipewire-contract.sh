@@ -21,13 +21,18 @@ required_pipewire = (
     "fn video_format_pod(desired_size: Option<(u32, u32)>)",
     "pub logical_size: (u32, u32)",
     "state.empty_dequeues = state.empty_dequeues.saturating_add(1)",
+    "let frame = state.frame.take()",
+    "data_type == spa::buffer::DataType::DmaBuf",
+    "MmapOptions::new().offset(mapoffset)",
 )
 required_portal = (
     "struct PortalPipeWireWorker",
     'name("nuxshot-pipewire-capture"',
+    "super::portal_request::call(",
     "capture_with_worker_session",
     "connection.open_stream",
     "PipeWire ScreenCast node id matched multiple registry entries",
+    "pixels: frame.pixels",
 )
 
 missing = [item for item in required_pipewire if item not in pipewire]

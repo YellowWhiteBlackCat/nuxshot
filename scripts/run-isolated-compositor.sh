@@ -10,6 +10,7 @@ set -Eeuo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p /tmp/opencode
+original_args=("$@")
 
 usage() {
     cat <<'USAGE'
@@ -20,6 +21,8 @@ usage() {
   --binary PATH       使用已有 Linux nuxshot 二进制
   --hyprland-library-dir PATH
                       仅对 Hyprland 子进程注入 Aquamarine 运行库目录
+  --portal-backend-root PATH
+                      使用解包后的 xdg-desktop-portal-wlr 根目录做真实 Portal/PipeWire 验收
   --mock-desktop-bus  在私有 D-Bus 中启动 Portal/Notifications mock
   --no-mock-desktop-bus
                       禁用 diagnose/capture/all 默认启用的 D-Bus mock
@@ -53,6 +56,7 @@ benchmark_timeout_ms=2000
 mock_desktop_bus=0
 mock_desktop_bus_explicit=0
 hyprland_library_dir="${NUXSHOT_HYPRLAND_LIBRARY_DIR:-}"
+portal_backend_root="${NUXSHOT_PORTAL_BACKEND_ROOT:-}"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -70,6 +74,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --hyprland-library-dir)
             hyprland_library_dir="${2:?--hyprland-library-dir 需要值}"
+            shift 2
+            ;;
+        --portal-backend-root)
+            portal_backend_root="${2:?--portal-backend-root 需要值}"
             shift 2
             ;;
         --mock-desktop-bus)
@@ -118,7 +126,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ "$mock_desktop_bus_explicit" == 0 ]] && [[ "$scenario" == diagnose || "$scenario" == capture || "$scenario" == screencast || "$scenario" == all ]]; then
+if [[ "$mock_desktop_bus_explicit" == 0 && -z "$portal_backend_root" ]] \
+    && [[ "$scenario" == diagnose || "$scenario" == capture || "$scenario" == screencast || "$scenario" == all ]]; then
     mock_desktop_bus=1
 fi
 
@@ -187,6 +196,10 @@ if [[ "$compositor" == all ]]; then
     if [[ -n "$hyprland_library_dir" ]]; then
         hyprland_args=(--hyprland-library-dir "$hyprland_library_dir")
     fi
+    portal_args=()
+    if [[ -n "$portal_backend_root" ]]; then
+        portal_args=(--portal-backend-root "$portal_backend_root")
+    fi
     ran=0
     for profile in "${profiles[@]}"; do
         if ! command_available "$profile"; then
@@ -202,6 +215,7 @@ if [[ "$compositor" == all ]]; then
             --benchmark-provider "$benchmark_provider" --benchmark-frames "$benchmark_frames" \
             --benchmark-interval-ms "$benchmark_interval_ms" --benchmark-timeout-ms "$benchmark_timeout_ms" \
             "${hyprland_args[@]}" \
+            "${portal_args[@]}" \
             "$([[ "$mock_desktop_bus" == 1 ]] && printf '%s' --mock-desktop-bus || printf '%s' --no-mock-desktop-bus)"
         status=$?
         set -e
@@ -219,7 +233,7 @@ if [[ "$compositor" == all ]]; then
 fi
 
 if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
-    exec dbus-run-session -- env NUXSHOT_ISOLATED_BUS=1 "$0" "$@"
+    exec dbus-run-session -- env NUXSHOT_ISOLATED_BUS=1 "$0" "${original_args[@]}"
 fi
 
 work="$(mktemp -d /tmp/opencode/nuxshot-isolated-${compositor}.XXXXXX)"
@@ -317,6 +331,82 @@ start_mock_desktop_bus() {
     return 1
 }
 
+start_real_portal_backend() {
+    [[ "$mock_desktop_bus" == 0 ]] || {
+        echo '真实 Portal backend 不能和 desktop-bus mock 同时启用' >&2
+        return 2
+    }
+    [[ -n "$portal_backend_root" && -d "$portal_backend_root" ]] || {
+        echo "真实 Portal backend 根目录不存在：$portal_backend_root" >&2
+        return 77
+    }
+    local backend="$portal_backend_root/usr/lib/xdg-desktop-portal-wlr"
+    [[ -x "$backend" ]] || {
+        echo "缺少 xdg-desktop-portal-wlr：$backend" >&2
+        return 77
+    }
+    export XDG_DATA_DIRS="$portal_backend_root/usr/share:/usr/local/share:/usr/share"
+    mkdir -p "$work/config/xdg-desktop-portal-wlr" "$work/config/xdg-desktop-portal"
+    cat > "$work/config/xdg-desktop-portal-wlr/config" <<'CONF'
+[screencast]
+chooser_type=none
+max_fps=30
+force_mod_linear=1
+CONF
+    cat > "$work/config/xdg-desktop-portal/${compositor}-portals.conf" <<'CONF'
+[preferred]
+default=wlr
+CONF
+    start_process pipewire \
+        env PIPEWIRE_RUNTIME_DIR="$runtime" PIPEWIRE_REMOTE=pipewire-0 pipewire
+    local pipewire_pid="$LAST_PID"
+    for _ in {1..100}; do
+        [[ -S "$runtime/pipewire-0" ]] && break
+        if ! kill -0 "$pipewire_pid" 2>/dev/null; then
+            echo '私有 PipeWire 进程已退出' >&2
+            tail -120 "$work/pipewire.log" >&2 || true
+            return 77
+        fi
+        sleep 0.05
+    done
+    [[ -S "$runtime/pipewire-0" ]] || {
+        echo '等待私有 PipeWire socket 超时' >&2
+        tail -120 "$work/pipewire.log" >&2 || true
+        return 77
+    }
+    start_process portal-wlr \
+        env PIPEWIRE_RUNTIME_DIR="$runtime" PIPEWIRE_REMOTE=pipewire-0 \
+        "$backend" -l DEBUG
+    local wlr_pid="$LAST_PID"
+    sleep 0.2
+    if ! kill -0 "$wlr_pid" 2>/dev/null; then
+        echo 'xdg-desktop-portal-wlr 进程已退出' >&2
+        tail -160 "$work/portal-wlr.log" >&2 || true
+        return 77
+    fi
+    start_process portal \
+        env PIPEWIRE_RUNTIME_DIR="$runtime" PIPEWIRE_REMOTE=pipewire-0 \
+        /usr/lib/xdg-desktop-portal -v
+    start_process portal-monitor \
+        dbus-monitor --session "type='signal',interface='org.freedesktop.portal.Request'"
+    local portal_pid="$LAST_PID"
+    for _ in {1..100}; do
+        if busctl --user list 2>/dev/null | grep -q '^org.freedesktop.portal.Desktop[[:space:]]'; then
+            printf 'isolated desktop bus=real portal_backend=wlr pipewire=private\n'
+            return 0
+        fi
+        if ! kill -0 "$portal_pid" 2>/dev/null; then
+            echo 'xdg-desktop-portal 进程已退出' >&2
+            tail -160 "$work/portal.log" >&2 || true
+            return 77
+        fi
+        sleep 0.05
+    done
+    echo '等待真实 xdg-desktop-portal service 超时' >&2
+    tail -160 "$work/portal.log" >&2 || true
+    return 77
+}
+
 start_process() {
     local name="$1"
     shift
@@ -412,7 +502,6 @@ layout {
         proportion 0.8
     }
 }
-animations { off }
 prefer-no-csd
 CONF
 }
@@ -526,15 +615,16 @@ run_logged() {
         cat "$output"
         cat "$error" >&2
         return 0
+    else
+        local status=$?
+        printf '失败命令：%q' "$1" >&2
+        printf ' %q' "${@:2}" >&2
+        printf '\n--- stdout ---\n' >&2
+        cat "$output" >&2 || true
+        printf '%s\n' '--- stderr ---' >&2
+        cat "$error" >&2 || true
+        return "$status"
     fi
-    local status=$?
-    printf '失败命令：%q' "$1" >&2
-    printf ' %q' "${@:2}" >&2
-    printf '\n--- stdout ---\n' >&2
-    cat "$output" >&2 || true
-    printf '%s\n' '--- stderr ---' >&2
-    cat "$error" >&2 || true
-    return "$status"
 }
 
 validate_png() {
@@ -574,6 +664,9 @@ assert_child_compositor_alive || exit $?
 
 if [[ "$mock_desktop_bus" == 1 ]]; then
     start_mock_desktop_bus
+fi
+if [[ -n "$portal_backend_root" ]]; then
+    start_real_portal_backend || exit $?
 fi
 
 printf 'isolated compositor=%s wayland_display=%s runtime=%s\n' \

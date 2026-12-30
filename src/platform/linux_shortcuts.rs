@@ -13,7 +13,6 @@ use zbus::{Connection, MatchRule, MessageStream, OwnedObjectPath, OwnedVariant, 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const OBJECT: &str = "/org/freedesktop/portal/desktop";
 const GLOBAL_SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
-const REQUEST: &str = "org.freedesktop.portal.Request";
 const SESSION: &str = "org.freedesktop.portal.Session";
 
 pub struct KdeGlobalShortcuts {
@@ -158,32 +157,6 @@ impl PortalGlobalShortcuts {
         })
     }
 
-    fn response(
-        &self,
-        path: &OwnedObjectPath,
-    ) -> Result<HashMap<String, OwnedVariant>, PlatformError> {
-        let (code, results): (u32, HashMap<String, OwnedVariant>) = zbus::block_on(async {
-            let proxy = Proxy::new(&self.connection, PORTAL, path.as_str(), REQUEST).await?;
-            let mut responses = proxy.receive_signal("Response").await?;
-            let message = responses
-                .next()
-                .await
-                .ok_or_else(|| zbus::Error::Failure("portal response stream ended".into()))?;
-            message.body().deserialize()
-        })
-        .map_err(|error| {
-            PlatformError::Unavailable(format!("invalid portal shortcut response: {error}"))
-        })?;
-        if code != 0 {
-            return Err(if code == 1 {
-                PlatformError::UserCancelled
-            } else {
-                PlatformError::Unavailable(format!("portal shortcut response code {code}"))
-            });
-        }
-        Ok(results)
-    }
-
     fn session_path(
         results: &HashMap<String, OwnedVariant>,
     ) -> Result<OwnedObjectPath, PlatformError> {
@@ -296,12 +269,13 @@ impl ShortcutProvider for PortalGlobalShortcuts {
                 OwnedVariant::from(Str::from(format!("{token}_session").as_str())),
             ),
         ]);
-        let request: OwnedObjectPath = zbus::block_on(async {
-            let proxy = Proxy::new(&self.connection, PORTAL, OBJECT, GLOBAL_SHORTCUTS).await?;
-            proxy.call("CreateSession", &(options,)).await
-        })
-        .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        let session = Self::session_path(&self.response(&request)?)?;
+        let session = Self::session_path(&super::portal_request::call(
+            &self.connection,
+            GLOBAL_SHORTCUTS,
+            "CreateSession",
+            &(options,),
+            "portal shortcut CreateSession",
+        )?)?;
         let shortcuts = bindings
             .iter()
             .filter(|binding| !binding.accelerator.is_empty())
@@ -320,17 +294,13 @@ impl ShortcutProvider for PortalGlobalShortcuts {
             })
             .collect::<Vec<_>>();
         let request_options: HashMap<String, OwnedVariant> = HashMap::new();
-        let request: OwnedObjectPath = zbus::block_on(async {
-            let proxy = Proxy::new(&self.connection, PORTAL, OBJECT, GLOBAL_SHORTCUTS).await?;
-            proxy
-                .call(
-                    "BindShortcuts",
-                    &(&session, &shortcuts, "", request_options),
-                )
-                .await
-        })
-        .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        self.response(&request)?;
+        super::portal_request::call(
+            &self.connection,
+            GLOBAL_SHORTCUTS,
+            "BindShortcuts",
+            &(&session, &shortcuts, "", request_options),
+            "portal shortcut BindShortcuts",
+        )?;
         *self
             .session
             .lock()

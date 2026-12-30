@@ -12,7 +12,6 @@ use super::{
     pipewire::{PipeWireConnection, PipeWireFrame, PipeWireNode, PipeWireStreamCapture},
     sdk::CaptureProvider,
 };
-use futures_util::StreamExt;
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -26,7 +25,6 @@ const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const OBJECT: &str = "/org/freedesktop/portal/desktop";
 const SCREENSHOT: &str = "org.freedesktop.portal.Screenshot";
 const SCREENCAST: &str = "org.freedesktop.portal.ScreenCast";
-const REQUEST: &str = "org.freedesktop.portal.Request";
 const SESSION: &str = "org.freedesktop.portal.Session";
 
 pub struct PortalCapture {
@@ -219,6 +217,7 @@ pub struct PortalPipeWireConnection {
     pub session: OwnedObjectPath,
     pub streams: Vec<PortalStreamDescriptor>,
     active_streams: HashMap<u32, PipeWireStreamCapture>,
+    node_snapshot: Vec<PipeWireNode>,
     connection: PipeWireConnection,
 }
 
@@ -253,31 +252,30 @@ impl PortalPipeWireConnection {
         &mut self,
         timeout: std::time::Duration,
     ) -> Result<Vec<PipeWireFrame>, PlatformError> {
-        let nodes = self.connection.enumerate_nodes(timeout)?;
         if self.streams.is_empty() {
             return Err(PlatformError::Unavailable(
                 "Portal returned no ScreenCast streams".into(),
             ));
         }
+        if self.node_snapshot.is_empty() {
+            self.node_snapshot = self.connection.enumerate_nodes(timeout)?;
+        }
         let descriptors = self.streams.clone();
         descriptors
             .iter()
             .map(|descriptor| {
-                let node = select_stream_node(&nodes, descriptor)?;
-                let node_id = node.node_id.unwrap_or(node.id);
-                let scale_milli = super::pipewire::scale_to_milli(descriptor.scale);
-                let recreate = self
-                    .active_streams
-                    .get(&descriptor.node_id)
-                    .is_none_or(|stream| {
-                        !stream.matches_geometry(
-                            node_id,
-                            descriptor.position,
-                            descriptor.size,
-                            scale_milli,
-                        )
-                    });
-                if recreate {
+                if !self.active_streams.contains_key(&descriptor.node_id) {
+                    let node = match select_stream_node(&self.node_snapshot, descriptor) {
+                        Ok(node) => node,
+                        Err(_) => {
+                            // A node can disappear or be recreated during a
+                            // hotplug without immediately closing the Portal
+                            // session. Refresh once, then keep the original
+                            // precise missing/duplicate diagnostic.
+                            self.node_snapshot = self.connection.enumerate_nodes(timeout)?;
+                            select_stream_node(&self.node_snapshot, descriptor)?
+                        }
+                    };
                     self.active_streams.remove(&descriptor.node_id);
                     let stream = self.connection.open_stream(
                         node,
@@ -316,17 +314,22 @@ impl PortalPipeWireConnection {
 }
 
 fn compose_pipewire_frames(frames: Vec<PipeWireFrame>) -> Result<CapturedFrame, PlatformError> {
-    let first = frames.first().ok_or(PlatformError::Unavailable(
-        "Portal returned no PipeWire frames to compose".into(),
-    ))?;
+    if frames.is_empty() {
+        return Err(PlatformError::Unavailable(
+            "Portal returned no PipeWire frames to compose".into(),
+        ));
+    }
     if frames.len() == 1 {
+        let frame = frames.into_iter().next().ok_or(PlatformError::Unavailable(
+            "Portal returned no PipeWire frames to compose".into(),
+        ))?;
         return Ok(CapturedFrame {
-            pixels: first.pixels.clone(),
+            pixels: frame.pixels,
             origin: Point {
-                x: f64::from(first.position.0),
-                y: f64::from(first.position.1),
+                x: f64::from(frame.position.0),
+                y: f64::from(frame.position.1),
             },
-            scale: f64::from(first.scale_milli) / 1000.,
+            scale: f64::from(frame.scale_milli) / 1000.,
             source: "linux-portal/pipewire".into(),
             damage: None,
         });
@@ -602,30 +605,6 @@ impl PortalScreenCast {
         })
     }
 
-    fn response(
-        &self,
-        path: &OwnedObjectPath,
-    ) -> Result<HashMap<String, OwnedVariant>, PlatformError> {
-        let (code, results): (u32, HashMap<String, OwnedVariant>) = zbus::block_on(async {
-            let proxy = Proxy::new(&self.connection, PORTAL, path.as_str(), REQUEST).await?;
-            let mut responses = proxy.receive_signal("Response").await?;
-            let message = responses
-                .next()
-                .await
-                .ok_or_else(|| zbus::Error::Failure("portal response stream ended".into()))?;
-            message.body().deserialize()
-        })
-        .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        if code != 0 {
-            return Err(if code == 1 {
-                PlatformError::UserCancelled
-            } else {
-                PlatformError::Unavailable(format!("portal screencast response code {code}"))
-            });
-        }
-        Ok(results)
-    }
-
     fn session_path(
         results: &HashMap<String, OwnedVariant>,
     ) -> Result<OwnedObjectPath, PlatformError> {
@@ -709,21 +688,32 @@ impl PortalScreenCast {
         &self,
         restore_token: Option<&str>,
     ) -> Result<ScreenCastNegotiation, PlatformError> {
-        let token = format!("nuxshot_screencast_{}", std::process::id());
-        let create_options = HashMap::from([(
-            "handle_token".to_owned(),
-            OwnedVariant::from(Str::from(token.as_str())),
-        )]);
-        let create_request: OwnedObjectPath = zbus::block_on(async {
-            let proxy = Proxy::new(&self.connection, PORTAL, OBJECT, SCREENCAST).await?;
-            proxy.call("CreateSession", &(create_options,)).await
-        })
-        .map_err(|error| {
-            PlatformError::Unavailable(format!("portal screencast CreateSession failed: {error}"))
-        })?;
-        let session = Self::session_path(&self.response(&create_request)?)?;
+        let token = format!("nuxshot_screencast_request_{}", std::process::id());
+        let session_token = format!("nuxshot_screencast_session_{}", std::process::id());
+        let create_options = HashMap::from([
+            (
+                "handle_token".to_owned(),
+                OwnedVariant::from(Str::from(token.as_str())),
+            ),
+            (
+                "session_handle_token".to_owned(),
+                OwnedVariant::from(Str::from(session_token.as_str())),
+            ),
+        ]);
+        let session = Self::session_path(&super::portal_request::call(
+            &self.connection,
+            SCREENCAST,
+            "CreateSession",
+            &(create_options,),
+            "portal screencast CreateSession",
+        )?)?;
 
+        let select_token = format!("{token}_select");
         let mut select_options = HashMap::from([
+            (
+                "handle_token".to_owned(),
+                OwnedVariant::from(Str::from(select_token)),
+            ),
             ("types".to_owned(), OwnedVariant::from(1_u32)),
             ("multiple".to_owned(), OwnedVariant::from(true)),
             ("persist_mode".to_owned(), OwnedVariant::from(2_u32)),
@@ -734,26 +724,26 @@ impl PortalScreenCast {
                 OwnedVariant::from(Str::from(restore_token)),
             );
         }
-        let select_request: OwnedObjectPath = zbus::block_on(async {
-            let proxy = Proxy::new(&self.connection, PORTAL, OBJECT, SCREENCAST).await?;
-            proxy
-                .call("SelectSources", &(&session, select_options))
-                .await
-        })
-        .map_err(|error| {
-            PlatformError::Unavailable(format!("portal screencast SelectSources failed: {error}"))
-        })?;
-        self.response(&select_request)?;
+        super::portal_request::call(
+            &self.connection,
+            SCREENCAST,
+            "SelectSources",
+            &(&session, select_options),
+            "portal screencast SelectSources",
+        )?;
 
-        let start_options: HashMap<String, OwnedVariant> = HashMap::new();
-        let start_request: OwnedObjectPath = zbus::block_on(async {
-            let proxy = Proxy::new(&self.connection, PORTAL, OBJECT, SCREENCAST).await?;
-            proxy.call("Start", &(&session, "", start_options)).await
-        })
-        .map_err(|error| {
-            PlatformError::Unavailable(format!("portal screencast Start failed: {error}"))
-        })?;
-        let results = self.response(&start_request)?;
+        let start_token = format!("{token}_start");
+        let start_options = HashMap::from([(
+            "handle_token".to_owned(),
+            OwnedVariant::from(Str::from(start_token)),
+        )]);
+        let results = super::portal_request::call(
+            &self.connection,
+            SCREENCAST,
+            "Start",
+            &(&session, "", start_options),
+            "portal screencast Start",
+        )?;
         let streams = Self::stream_descriptors(&results)?;
         *self.session.lock().map_err(|_| {
             PlatformError::Unavailable("portal screencast session lock poisoned".into())
@@ -802,6 +792,7 @@ impl PortalScreenCast {
             session: negotiation.session.clone(),
             streams: negotiation.streams.clone(),
             active_streams: HashMap::new(),
+            node_snapshot: Vec::new(),
             connection,
         })
     }
@@ -854,32 +845,17 @@ impl PortalCapture {
         interactive: bool,
         include_cursor: bool,
     ) -> Result<PathBuf, PlatformError> {
-        let (code, results): (u32, HashMap<String, OwnedVariant>) = zbus::block_on(async {
-            let proxy = Proxy::new(&self.connection, PORTAL, OBJECT, SCREENSHOT).await?;
-            let options = HashMap::from([
-                ("interactive", OwnedVariant::from(interactive)),
-                ("show-pointer", OwnedVariant::from(include_cursor)),
-            ]);
-            let request: OwnedObjectPath = proxy.call("Screenshot", &("", options)).await?;
-            let request_proxy =
-                Proxy::new(&self.connection, PORTAL, request.as_str(), REQUEST).await?;
-            let mut responses = request_proxy.receive_signal("Response").await?;
-            let message = responses
-                .next()
-                .await
-                .ok_or_else(|| zbus::Error::Failure("portal response stream ended".into()))?;
-            message.body().deserialize()
-        })
-        .map_err(|error| {
-            PlatformError::Unavailable(format!("portal screenshot request failed: {error}"))
-        })?;
-        if code != 0 {
-            return Err(if code == 1 {
-                PlatformError::UserCancelled
-            } else {
-                PlatformError::Unavailable(format!("portal response code {code}"))
-            });
-        }
+        let options = HashMap::from([
+            ("interactive", OwnedVariant::from(interactive)),
+            ("show-pointer", OwnedVariant::from(include_cursor)),
+        ]);
+        let results = super::portal_request::call(
+            &self.connection,
+            SCREENSHOT,
+            "Screenshot",
+            &("", options),
+            "portal screenshot request",
+        )?;
         let uri = results.get("uri").ok_or(PlatformError::Unavailable(
             "portal response has no screenshot URI".into(),
         ))?;

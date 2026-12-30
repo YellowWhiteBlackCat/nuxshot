@@ -64,11 +64,11 @@ evidence: logs/weston-protocols.txt
 | --- | --- |
 | NuxShot | 0.6.24 |
 | Git branch | `codex/modernize-dependencies` |
-| Git commit | `78911d25378b8f8698f1d7d5415cfe2d64122647` |
-| 工作树 | dirty，包含本轮未提交开发修改 |
+| Git commit | 以每次 `record-acceptance-environment.sh` 生成的 manifest 为准 |
+| 工作树 | 以对应 manifest 为准，禁止引用过期基线 |
 | Rust | 1.101.0 |
 | Edition | 2024 |
-| niri | 26.04 (`v26.04-modified`) |
+| niri | 26.12 (`v26.12`) |
 | Hyprland | 0.57.2，Aquamarine 0.16.0 |
 | Weston | 16.0.93 |
 | Session | Wayland / niri |
@@ -101,7 +101,7 @@ evidence: logs/weston-protocols.txt
 | X11 generic | X11 | X11Capture | `execute_stable` + X11 | X11/KGlobalAccel | Notifications + sound adapter | contract-verified |
 | GNOME Mutter Wayland | Wayland | Portal、PipeWire、future direct | Portal ScreenCast | Portal GlobalShortcuts | Notifications + sound adapter | planned session |
 | KDE Plasma Wayland | Wayland | KWin enhancement、Portal | KWin stable area | Portal -> KGlobalAccel | Notifications + sound adapter | contract-verified |
-| niri | Wayland | grim bridge、Portal、future direct | grim/direct/PipeWire | Portal、future niri bridge | Notifications daemon + sound adapter | isolated protocol verified |
+| niri | Wayland | grim bridge、Portal、Portal ScreenCast + PipeWire | grim/direct/PipeWire raw stream，滚动拼接待验收 | Portal、future niri bridge | Notifications daemon + sound adapter | raw-frame session verified |
 | Hyprland | Wayland | grim、wlr-screencopy、future direct | grim/direct/PipeWire | Portal、future Hyprland bridge | Notifications daemon + sound adapter | isolated BLOCKED |
 | sway | Wayland | grim/wlr-screencopy | grim/direct | Portal/config bridge | Notifications daemon + sound adapter | tool unavailable |
 | labwc | Wayland | grim/wlr-screencopy | grim/direct | Portal/config bridge | Notifications daemon + sound adapter | tool unavailable |
@@ -183,11 +183,11 @@ Windows ARM64 OCR runtime 仍然需要单独验收。OCR 能力缺失不能影�
 | PipeWire runtime core | 已实现 | Linux PipeWire probe | main loop、context、core 可建立并释放 |
 | PipeWire registry nodes | 已实现 | `PipeWireConnection::enumerate_nodes` contract/build evidence | sync barrier、超时、media.class、node.name、node.id 元数据可复制 |
 | OpenPipeWireRemote | 已实现 | `scripts/run-isolated-compositor.sh --compositor weston --scenario screencast` | 连接到 Portal 提供的 remote FD，并把 FD ownership 转移给 PipeWire |
-| stream node selection | 已实现代码，真实 session 待验收 | descriptor node id 与 remote registry 精确匹配，缺失和 stale node 有明确错误 |
-| stream negotiation | 已实现代码，真实 session 待验收 | Portal stream size 进入 size-aware format pod，BGRx、BGRA、RGBx、RGBA raw format，linear modifier、stride 解析正确 |
-| frame queue and raw mapping | 已实现代码，真实 session 待验收 | MAP_BUFFERS dequeue、MemPtr/MemFd/linear DMA-BUF data plane、chunk offset/size/stride 校验、临时空 buffer 可重试、buffer 自动归还，非线性 modifier 明确拒绝 |
+| stream node selection | 真实 niri session 通过 | Portal node descriptor 与 remote registry 精确匹配，真实 node count=1，缺失和 stale node 有明确错误 |
+| stream negotiation | 真实 niri session 通过 | 真实 Portal stream 进入 size-aware format pod，BGRx、linear modifier=0、stride=12800 已观察 |
+| frame queue and raw mapping | 真实 niri session 通过 | 真实 MAP_BUFFERS dequeue、linear DMA-BUF FD mmap、stride×height 读取和自动归还通过，真实首帧 3200×2000 已转换为 RGBA |
 | frame conversion | 已实现代码，contract tests passed | 四种四字节格式转统一 RGBA，截断、stride、overflow 和不支持格式拒绝 |
-| geometry mapping | 已实现代码，真实 session 待验收 | position、size、scale、modifier、timestamp 和 source metadata 进入 frame contract |
+| geometry mapping | 真实 niri session 通过 | 真实 stream position、size、scale、modifier、timestamp 和 source metadata 进入 frame contract |
 | restore token | 已实现代码，真实 session 待验收 | 保存 token，重建时重放，失效后重新 CreateSession |
 | disconnect recovery | 已实现代码，真实 session 待验收 | core/stream health、bounded retry、重新枚举 node 和重新协商格式 |
 | multi-display and hotplug | 已实现代码，真实 session 待验收 | 多 stream、负坐标和混合 DPI compose，node remove 后走重建路径 |
@@ -219,7 +219,7 @@ Windows ARM64 OCR runtime 仍然需要单独验收。OCR 能力缺失不能影�
 | grim PNG | 兼容基线，区域和显示器路径直接进入 PixelBuffer | 可测 |
 | KWin raw pipe | KDE 基线 | 可测 |
 | Portal Screenshot | 低能力基线 | 可测 |
-| Portal ScreenCast + PipeWire | 流式性能目标 | 未完成 |
+| Portal ScreenCast + PipeWire | 流式性能目标 | 首帧和 60 帧 debug 数据已采集，release 性能门槛待验收 |
 | wlr-screencopy direct | wlroots 性能目标 | 已实现，待真实 session 和性能数据 |
 | ext-image-copy direct | niri/modern Wayland 性能目标 | 未完成 |
 
@@ -283,6 +283,26 @@ level: performance-verified for the grim compatibility baseline
 
 这条数据只代表 niri 隔离会话中的 grim 兼容路径。它不能替代 Portal ScreenCast + PipeWire 的真实性能证据，也不能代表长截图拼接性能。
 
+## Portal ScreenCast 真实会话证据
+
+2026 年 12 月 30 日在私有 Weston outer compositor、私有 niri 26.12 nested compositor、私有 D-Bus、私有 PipeWire 和解包的 `xdg-desktop-portal-wlr 0.8.4-1.1` 中完成真实首帧验证。
+
+```text
+command: scripts/run-isolated-compositor.sh --compositor niri --scenario screencast --binary <release-or-debug-binary> --portal-backend-root <isolated-wlr-root>
+portal: real xdg-desktop-portal + xdg-desktop-portal-wlr
+pipewire: portal-remote
+node_count: 1
+frames: 1
+observed format: BGRx
+observed geometry: 3200x2000, stride=12800, modifier=0
+data plane: linear DMA-BUF fd mmap
+level: session-verified for raw-frame capture
+```
+
+这条证据证明真实 Portal control plane、remote core、node selection、format negotiation、buffer dequeue、linear DMA-BUF mapping 和首帧转换已经闭环。它不代表 niri 快捷键、通知或滚动拼接已经完成，也不代表 release 性能门槛已经通过。
+
+本机 2026 年 12 月 30 日的 60 帧 release benchmark 输出了真实计数，但运行时宿主 1 分钟 load average 约为 45，且存在受保护的高 CPU 服务。该结果只能作为负载污染诊断数据，不能作为 `performance-verified` 证据。复测条件是每 CPU load 回到 1 以下，并保留同样的 compositor、分辨率、帧数和 provider。
+
 ## 当前总判定
 
 当前已经完成：
@@ -293,6 +313,8 @@ level: performance-verified for the grim compatibility baseline
 - 快捷键 listener health 和重连机制
 - 通知错误链和提示音适配器
 - 帧 metadata 和 buffer pool 契约
+
+近期性能修复已将 PipeWire 单帧交付和单显示器合成路径改为移动所有权，避免在 worker 到业务层之间再次复制整帧 RGBA。该优化有单元编译和静态守卫证据，仍需真实 Portal/PipeWire benchmark 证明端到端收益。
 
 当前不能标记为完成：
 
