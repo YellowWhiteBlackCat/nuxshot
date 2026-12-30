@@ -34,27 +34,45 @@ impl Rect {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PixelBuffer {
     pub width: u32,
     pub height: u32,
+    pub stride: u32,
+    pub format: PixelFormat,
     pub rgba: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PixelFormat {
+    #[default]
+    Rgba8888,
+}
+
 impl PixelBuffer {
-    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Result<Self, PlatformError> {
-        let expected = width
+    pub fn required_bytes(width: u32, height: u32) -> Result<usize, PlatformError> {
+        width
             .checked_mul(height)
             .and_then(|pixels| pixels.checked_mul(4))
+            .map(|bytes| bytes as usize)
             .ok_or(PlatformError::InvalidData(
                 "pixel buffer dimensions overflow",
-            ))? as usize;
+            ))
+    }
+
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Result<Self, PlatformError> {
+        let stride = width
+            .checked_mul(4)
+            .ok_or(PlatformError::InvalidData("pixel buffer stride overflow"))?;
+        let expected = Self::required_bytes(width, height)?;
         if rgba.len() != expected {
             return Err(PlatformError::InvalidData("pixel buffer length mismatch"));
         }
         Ok(Self {
             width,
             height,
+            stride,
+            format: PixelFormat::Rgba8888,
             rgba,
         })
     }
@@ -78,6 +96,46 @@ impl PixelBuffer {
             rgba[target..target + row].copy_from_slice(&self.rgba[source..source + row]);
         }
         Self::new(width, height, rgba)
+    }
+}
+
+/// Reuses RGBA allocations between compositor frames.
+///
+/// Providers remain responsible for releasing a buffer after the frame is
+/// consumed. The pool only owns free buffers and never grows beyond its
+/// configured count.
+#[derive(Debug)]
+pub struct PixelBufferPool {
+    capacity: usize,
+    free: Vec<Vec<u8>>,
+}
+
+impl PixelBufferPool {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            free: Vec::new(),
+        }
+    }
+
+    pub fn acquire(&mut self, width: u32, height: u32) -> Result<PixelBuffer, PlatformError> {
+        let required = PixelBuffer::required_bytes(width, height)?;
+        let mut rgba = self.free.pop().unwrap_or_default();
+        if rgba.capacity() < required {
+            rgba = Vec::with_capacity(required);
+        }
+        rgba.resize(required, 0);
+        PixelBuffer::new(width, height, rgba)
+    }
+
+    pub fn release(&mut self, buffer: PixelBuffer) {
+        if self.free.len() < self.capacity {
+            self.free.push(buffer.rgba);
+        }
+    }
+
+    pub fn available(&self) -> usize {
+        self.free.len()
     }
 }
 
@@ -143,6 +201,7 @@ pub struct CapturedFrame {
     pub origin: Point,
     pub scale: f64,
     pub source: String,
+    pub damage: Option<Rect>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,6 +209,65 @@ pub struct ShortcutBinding {
     pub id: String,
     pub accelerator: String,
     pub action: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ShortcutState {
+    NotStarted,
+    Registered,
+    Degraded,
+    Disconnected,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ShortcutHealth {
+    pub backend: String,
+    pub state: ShortcutState,
+    pub detail: String,
+    pub retry_count: u32,
+}
+
+impl ShortcutHealth {
+    pub fn not_started(backend: impl Into<String>) -> Self {
+        Self {
+            backend: backend.into(),
+            state: ShortcutState::NotStarted,
+            detail: "诊断命令未注册快捷键，也未启动 listener".into(),
+            retry_count: 0,
+        }
+    }
+
+    pub fn registered(backend: impl Into<String>) -> Self {
+        Self {
+            backend: backend.into(),
+            state: ShortcutState::Registered,
+            detail: "快捷键已注册，监听器正在运行".into(),
+            retry_count: 0,
+        }
+    }
+
+    pub fn degraded(
+        backend: impl Into<String>,
+        detail: impl Into<String>,
+        retry_count: u32,
+    ) -> Self {
+        Self {
+            backend: backend.into(),
+            state: ShortcutState::Degraded,
+            detail: detail.into(),
+            retry_count,
+        }
+    }
+
+    pub fn disconnected(backend: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            backend: backend.into(),
+            state: ShortcutState::Disconnected,
+            detail: detail.into(),
+            retry_count: 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Ord, PartialOrd, Hash)]

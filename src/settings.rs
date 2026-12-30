@@ -1,6 +1,7 @@
 //! NSH runs the TSX application. GTK owns the window and the desktop event loop.
 use crate::{
     native,
+    platform::shortcut_supervisor::ShortcutSupervisor,
     shortcuts::{self, Settings},
     tray, window,
 };
@@ -10,7 +11,7 @@ use futures_util::StreamExt;
 use nsh_engine::{HostCall, HostChannel};
 use nsh_platform_linux::gtk4::{self as gtk, gio, glib, prelude::*};
 use serde_json::{Value, json};
-use std::process::Command;
+use std::{process::Command, sync::Arc};
 
 use crate::frontend::{UI, controls, parameters};
 
@@ -28,11 +29,13 @@ fn start_worker(host: &HostChannel, initial: Settings) {
     });
     let host = host.clone();
     std::thread::spawn(move || {
-        let mut provider = None;
-        let mut listener = None;
+        let mut provider: Option<Arc<crate::platform::linux_shortcuts::LinuxShortcuts>> = None;
+        let mut listener_started = false;
+        let mut supervisor = None;
+        let active_bindings = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut apply = |settings: &Settings| -> Result<()> {
             if provider.is_none() {
-                provider = Some(connect()?);
+                provider = Some(Arc::new(connect()?));
             }
             let Some(provider) = provider.as_ref() else {
                 return Err(anyhow::anyhow!("快捷键 provider 未建立"));
@@ -42,12 +45,67 @@ fn start_worker(host: &HostChannel, initial: Settings) {
             provider
                 .register(&bindings)
                 .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-            if listener.is_none() {
-                listener = Some(
-                    provider
-                        .start_listener(|action| tray::launch(action.command()))
-                        .map_err(|error| anyhow::anyhow!(error.to_string()))?,
-                );
+            *active_bindings
+                .lock()
+                .map_err(|_| anyhow::anyhow!("快捷键绑定状态锁已损坏"))? = bindings.clone();
+            if !listener_started {
+                let handle = provider
+                    .start_listener(|action| tray::launch(action.command()))
+                    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+                let backend = provider.id().to_owned();
+                let health_host = host.clone();
+                let reconnect_provider = Arc::clone(provider);
+                let reconnect_bindings = Arc::clone(&active_bindings);
+                supervisor = Some(ShortcutSupervisor::start_with_reconnect(
+                    handle,
+                    backend,
+                    move |_retry| {
+                        let bindings = reconnect_bindings
+                            .lock()
+                            .map_err(|_| "快捷键绑定状态锁已损坏".to_owned())?
+                            .clone();
+                        reconnect_provider
+                            .register(&bindings)
+                            .map_err(|error| error.to_string())?;
+                        let listener = reconnect_provider
+                            .start_listener(|action| tray::launch(action.command()))
+                            .map_err(|error| error.to_string())?;
+                        Ok((listener, reconnect_provider.id().to_owned()))
+                    },
+                    move |health| {
+                        let warning = if matches!(
+                            health.state,
+                            crate::platform::core::ShortcutState::Registered
+                        ) {
+                            String::new()
+                        } else {
+                            format!("全局快捷键：{}", health.detail)
+                        };
+                        let _ = health_host.send(
+                            "shortcutHealth",
+                            json!({
+                                "backend": health.backend,
+                                "state": format!("{:?}", health.state),
+                                "detail": health.detail,
+                                "retry_count": health.retry_count,
+                                "warning": warning,
+                            }),
+                        );
+                    },
+                ));
+                listener_started = true;
+                if let Some(health) = supervisor.as_ref().map(ShortcutSupervisor::health) {
+                    let _ = host.send(
+                        "shortcutHealth",
+                        json!({
+                            "backend": health.backend,
+                            "state": format!("{:?}", health.state),
+                            "detail": health.detail,
+                            "retry_count": health.retry_count,
+                            "warning": "",
+                        }),
+                    );
+                }
             }
             Ok(())
         };
@@ -60,7 +118,6 @@ fn start_worker(host: &HostChannel, initial: Settings) {
         };
 
         let _ = host.send("shortcuts", json!(report(&initial)));
-        drop(host);
         for call in requests {
             let save = || -> Result<Settings> {
                 let mut next: Settings = serde_json::from_value(call.data().clone())?;

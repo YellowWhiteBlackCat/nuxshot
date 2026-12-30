@@ -13,9 +13,10 @@ use super::{
     sdk::CaptureProvider,
 };
 use crate::{capture, capture::Screen, graphics::Image};
-use std::{
-    ffi::{CStr, c_char, c_void},
-    ptr,
+use wayland_client::{
+    Connection, Dispatch, QueueHandle,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::wl_registry,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,103 +40,36 @@ impl WaylandProtocolCaps {
     }
 }
 
-#[repr(C)]
-struct WlDisplay {
-    _private: [u8; 0],
-}
-#[repr(C)]
-struct WlRegistry {
-    _private: [u8; 0],
-}
-#[repr(C)]
-struct WlInterface {
-    _private: [u8; 0],
-}
-
-#[repr(C)]
-struct WlRegistryListener {
-    global: Option<unsafe extern "C" fn(*mut c_void, *mut WlRegistry, u32, *const c_char, u32)>,
-    global_remove: Option<unsafe extern "C" fn(*mut c_void, *mut WlRegistry, u32)>,
-}
-
-unsafe extern "C" {
-    fn wl_display_connect(name: *const c_char) -> *mut WlDisplay;
-    fn wl_display_disconnect(display: *mut WlDisplay);
-    fn wl_proxy_marshal_flags(
-        proxy: *mut c_void,
-        opcode: u32,
-        interface: *const WlInterface,
-        version: u32,
-        flags: u32,
-        ...
-    ) -> *mut c_void;
-    fn wl_proxy_add_listener(
-        proxy: *mut c_void,
-        implementation: *const *const c_void,
-        data: *mut c_void,
-    ) -> i32;
-    fn wl_display_roundtrip(display: *mut WlDisplay) -> i32;
-    static wl_registry_interface: WlInterface;
-}
-
-unsafe extern "C" fn registry_global(
-    data: *mut c_void,
-    _registry: *mut WlRegistry,
-    _name: u32,
-    interface: *const c_char,
-    _version: u32,
-) {
-    if data.is_null() || interface.is_null() {
-        return;
-    }
-    let caps = unsafe { &mut *(data.cast::<WaylandProtocolCaps>()) };
-    let name = unsafe { CStr::from_ptr(interface).to_bytes() };
-    caps.ext_image_copy_capture |= name == b"ext-image-copy-capture-manager-v1";
-    caps.wlr_screencopy |= name == b"zwlr-screencopy-manager-v1";
-    caps.outputs |= name == b"wl_output";
-}
-
-unsafe extern "C" fn registry_global_remove(
-    _data: *mut c_void,
-    _registry: *mut WlRegistry,
-    _name: u32,
-) {
-}
-
 pub fn detect_wayland_protocols() -> WaylandProtocolCaps {
-    let display = unsafe { wl_display_connect(ptr::null()) };
-    if display.is_null() {
+    let Ok(connection) = Connection::connect_to_env() else {
         return WaylandProtocolCaps::default();
-    }
-    let mut caps = WaylandProtocolCaps::default();
-    let registry = unsafe {
-        wl_proxy_marshal_flags(
-            display.cast::<c_void>(),
-            1,
-            &wl_registry_interface,
-            1,
-            0,
-            ptr::null_mut::<c_void>(),
-        )
-        .cast::<WlRegistry>()
     };
-    let listener = WlRegistryListener {
-        global: Some(registry_global),
-        global_remove: Some(registry_global_remove),
+    let Ok((globals, _event_queue)) = registry_queue_init::<ProtocolProbe>(&connection) else {
+        return WaylandProtocolCaps::default();
     };
-    let added = !registry.is_null()
-        && unsafe {
-            wl_proxy_add_listener(
-                registry.cast::<c_void>(),
-                (&listener as *const WlRegistryListener).cast::<*const c_void>(),
-                (&mut caps as *mut WaylandProtocolCaps).cast::<c_void>(),
-            )
-        } == 0;
-    if added {
-        unsafe { wl_display_roundtrip(display) };
+    globals.contents().with_list(|items| WaylandProtocolCaps {
+        ext_image_copy_capture: items
+            .iter()
+            .any(|item| item.interface == "ext-image-copy-capture-manager-v1"),
+        wlr_screencopy: items
+            .iter()
+            .any(|item| item.interface == "zwlr-screencopy-manager-v1"),
+        outputs: items.iter().any(|item| item.interface == "wl_output"),
+    })
+}
+
+struct ProtocolProbe;
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for ProtocolProbe {
+    fn event(
+        _state: &mut Self,
+        _registry: &wl_registry::WlRegistry,
+        _event: wl_registry::Event,
+        _data: &GlobalListContents,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
     }
-    unsafe { wl_display_disconnect(display) };
-    caps
 }
 
 fn display_info(screen: &Screen) -> DisplayInfo {
@@ -179,7 +113,27 @@ fn frame(
         origin,
         scale,
         source: source.into(),
+        damage: None,
     })
+}
+
+fn frame_pixels(pixels: PixelBuffer, origin: Point, scale: f64, source: &str) -> CapturedFrame {
+    capture::profile_capture(
+        source,
+        format_args!(
+            "direct_contract pixels={}x{} raw_bytes={}",
+            pixels.width,
+            pixels.height,
+            pixels.rgba.len(),
+        ),
+    );
+    CapturedFrame {
+        pixels,
+        origin,
+        scale,
+        source: source.into(),
+        damage: None,
+    }
 }
 
 fn screens() -> Result<Vec<Screen>, PlatformError> {
@@ -413,34 +367,53 @@ impl CaptureProvider for WaylandEnhancement {
             }
             CaptureTarget::Display(id) => {
                 let screen = self.screen(&id)?;
-                let image = if self.kde {
-                    self.kwin()?.grab(
-                        capture::Target::Screen(&screen.name),
-                        request.include_cursor,
-                        request.include_decoration,
-                    )
-                } else {
-                    capture::grim(Some(screen.bounds), request.include_cursor).or_else(
-                        |grim_error| {
-                            self.kwin()?
+                let origin = Point {
+                    x: screen.bounds.x,
+                    y: screen.bounds.y,
+                };
+                if !self.kde {
+                    match capture::grim_pixels(Some(screen.bounds), request.include_cursor) {
+                        Ok(pixels) => {
+                            return Ok(frame_pixels(
+                                pixels,
+                                origin,
+                                f64::from(screen.scale),
+                                "linux-wayland/enhancement-display",
+                            ));
+                        }
+                        Err(grim_error) => {
+                            let image = self
+                                .kwin()?
                                 .grab(
                                     capture::Target::Screen(&screen.name),
                                     request.include_cursor,
                                     request.include_decoration,
                                 )
                                 .map_err(|kwin_error| {
-                                    anyhow::anyhow!("grim: {grim_error:#}; KWin: {kwin_error:#}")
-                                })
-                        },
-                    )
+                                    PlatformError::Unavailable(format!(
+                                        "grim: {grim_error}; KWin: {kwin_error}"
+                                    ))
+                                })?;
+                            return frame(
+                                image,
+                                origin,
+                                f64::from(screen.scale),
+                                "linux-wayland/enhancement-display",
+                            );
+                        }
+                    }
                 }
-                .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
+                let image = self
+                    .kwin()?
+                    .grab(
+                        capture::Target::Screen(&screen.name),
+                        request.include_cursor,
+                        request.include_decoration,
+                    )
+                    .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
                 frame(
                     image,
-                    Point {
-                        x: screen.bounds.x,
-                        y: screen.bounds.y,
-                    },
+                    origin,
                     f64::from(screen.scale),
                     "linux-wayland/enhancement-display",
                 )
@@ -463,35 +436,46 @@ impl CaptureProvider for WaylandEnhancement {
                 // so do not alternate between grim and KWin when grim happens
                 // to appear or disappear between samples. Wlroots sessions
                 // retain grim with the KWin fallback.
-                let image = if self.kde {
-                    self.kwin()?.grab(
+                let origin = Point {
+                    x: area.x,
+                    y: area.y,
+                };
+                if !self.kde {
+                    match capture::grim_pixels(Some(bounds), request.include_cursor) {
+                        Ok(pixels) => {
+                            return Ok(frame_pixels(
+                                pixels,
+                                origin,
+                                1.,
+                                "linux-wayland/enhancement-area",
+                            ));
+                        }
+                        Err(grim_error) => {
+                            let image = self
+                                .kwin()?
+                                .grab(
+                                    capture::Target::Area(bounds),
+                                    request.include_cursor,
+                                    request.include_decoration,
+                                )
+                                .map_err(|kwin_error| {
+                                    PlatformError::Unavailable(format!(
+                                        "grim: {grim_error}; KWin: {kwin_error}"
+                                    ))
+                                })?;
+                            return frame(image, origin, 1., "linux-wayland/enhancement-area");
+                        }
+                    }
+                }
+                let image = self
+                    .kwin()?
+                    .grab(
                         capture::Target::Area(bounds),
                         request.include_cursor,
                         request.include_decoration,
                     )
-                } else {
-                    capture::grim(Some(bounds), request.include_cursor).or_else(|grim_error| {
-                        self.kwin()?
-                            .grab(
-                                capture::Target::Area(bounds),
-                                request.include_cursor,
-                                request.include_decoration,
-                            )
-                            .map_err(|kwin_error| {
-                                anyhow::anyhow!("grim: {grim_error:#}; KWin: {kwin_error:#}")
-                            })
-                    })
-                }
-                .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-                frame(
-                    image,
-                    Point {
-                        x: area.x,
-                        y: area.y,
-                    },
-                    1.,
-                    "linux-wayland/enhancement-area",
-                )
+                    .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
+                frame(image, origin, 1., "linux-wayland/enhancement-area")
             }
         }
     }

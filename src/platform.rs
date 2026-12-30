@@ -8,10 +8,18 @@ pub mod core;
 pub mod host;
 #[path = "platform/image.rs"]
 pub mod image;
+#[cfg(target_os = "linux")]
+#[path = "platform/pipewire.rs"]
+pub mod pipewire;
 #[path = "platform/plugins.rs"]
 pub mod plugins;
 #[path = "platform/sdk.rs"]
 pub mod sdk;
+#[path = "platform/shortcut_supervisor.rs"]
+pub mod shortcut_supervisor;
+#[cfg(target_os = "linux")]
+#[path = "platform/wayland_direct.rs"]
+pub mod wayland_direct;
 
 #[cfg(target_os = "linux")]
 #[path = "platform/linux.rs"]

@@ -21,9 +21,10 @@ use super::{
     linux_capture::{WaylandEnhancement, X11Capture, detect_wayland_protocols},
     linux_clipboard::LinuxClipboard,
     linux_desktop::LinuxDesktop,
-    linux_portal::PortalCapture,
+    linux_portal::{PortalCapture, PortalPipeWireCapture},
     linux_shortcuts::LinuxShortcuts,
     linux_tray::StatusNotifierTray,
+    wayland_direct::WlrScreencopyCapture,
 };
 use std::path::Path;
 #[cfg(target_os = "linux")]
@@ -78,6 +79,9 @@ impl ShortcutProvider for GuardedShortcuts {
     fn id(&self) -> &'static str {
         self.inner.id()
     }
+    fn detected_backend(&self) -> &'static str {
+        self.inner.detected_backend()
+    }
     fn register(&self, bindings: &[super::core::ShortcutBinding]) -> Result<(), PlatformError> {
         if !self.grant.allows(Capability::GlobalShortcuts) {
             return Err(PlatformError::PermissionDenied(Capability::GlobalShortcuts));
@@ -108,6 +112,12 @@ impl DesktopServices for GuardedDesktop {
             return Err(PlatformError::PermissionDenied(Capability::Notifications));
         }
         self.inner.notify(title, body)
+    }
+    fn play_sound(&self, sound: &str) -> Result<(), PlatformError> {
+        if !self.grant.allows(Capability::Notifications) {
+            return Err(PlatformError::PermissionDenied(Capability::Notifications));
+        }
+        self.inner.play_sound(sound)
     }
     fn open_path(&self, path: &std::path::Path) -> Result<(), PlatformError> {
         if !self.grant.allows(Capability::FileSystem) {
@@ -166,6 +176,10 @@ impl PlatformServices {
 
     pub fn notify(&self, title: &str, body: &str) -> Result<(), PlatformError> {
         self.desktop.notify(title, body)
+    }
+
+    pub fn play_sound(&self, sound: &str) -> Result<(), PlatformError> {
+        self.desktop.play_sound(sound)
     }
 
     pub fn open_path(&self, path: &Path) -> Result<(), PlatformError> {
@@ -312,6 +326,66 @@ pub struct CaptureService {
     pub selection: BackendSelection,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct CaptureSessionMetrics {
+    pub samples: u64,
+    pub failed_samples: u64,
+    pub total_ms: f64,
+    pub average_ms: f64,
+    pub provider: Option<String>,
+    pub last_source: Option<String>,
+    pub last_width: Option<u32>,
+    pub last_height: Option<u32>,
+}
+
+/// A stable sampling session used by long screenshots and future streaming
+/// providers. The selected provider remains fixed for the lifetime of the
+/// session, while metrics stay independent from the compositor adapter.
+pub struct CaptureSession<'a> {
+    service: &'a CaptureService,
+    selected_provider: Option<usize>,
+    metrics: CaptureSessionMetrics,
+}
+
+impl<'a> CaptureSession<'a> {
+    pub fn new(service: &'a CaptureService) -> Self {
+        Self {
+            service,
+            selected_provider: None,
+            metrics: CaptureSessionMetrics::default(),
+        }
+    }
+
+    pub fn capture(&mut self, action: CaptureAction) -> Result<CapturedFrame, PlatformError> {
+        let started = std::time::Instant::now();
+        let result = self
+            .service
+            .execute_stable(action, &mut self.selected_provider);
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.;
+        self.metrics.total_ms += elapsed_ms;
+        match &result {
+            Ok(frame) => {
+                self.metrics.samples += 1;
+                self.metrics.average_ms = self.metrics.total_ms / self.metrics.samples as f64;
+                self.metrics.last_source = Some(frame.source.clone());
+                self.metrics.last_width = Some(frame.pixels.width);
+                self.metrics.last_height = Some(frame.pixels.height);
+                self.metrics.provider = self
+                    .selected_provider
+                    .map(|index| self.service.provider_id(index).to_owned());
+            }
+            Err(_) => {
+                self.metrics.failed_samples += 1;
+            }
+        }
+        result
+    }
+
+    pub fn metrics(&self) -> &CaptureSessionMetrics {
+        &self.metrics
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum CaptureAction {
     Desktop,
@@ -355,6 +429,17 @@ impl CaptureService {
         }
     }
 
+    fn provider_id(&self, index: usize) -> &'static str {
+        if index == 0 {
+            self.provider.id()
+        } else {
+            self.fallbacks
+                .get(index - 1)
+                .map(|provider| provider.id())
+                .unwrap_or("invalid-provider")
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub fn linux() -> Self {
         let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
@@ -365,6 +450,13 @@ impl CaptureService {
         let x11_requested = override_backend == Some("x11")
             || (override_backend.is_none() && !wayland && x11 && !portal_requested);
         let wayland_requested = override_backend == Some("wayland") || wayland;
+        let portal_pipewire = if portal_requested || wayland_requested {
+            PortalPipeWireCapture::connect()
+                .ok()
+                .map(|provider| Box::new(provider) as Box<dyn CaptureProvider>)
+        } else {
+            None
+        };
         let portal = if portal_requested || wayland_requested {
             PortalCapture::connect()
                 .ok()
@@ -376,14 +468,26 @@ impl CaptureService {
             || -> Box<dyn CaptureProvider> { Box::new(WaylandEnhancement::new(is_kde_session())) };
 
         if portal_requested {
+            if let Some(provider) = portal_pipewire {
+                return Self {
+                    provider,
+                    fallbacks: portal.into_iter().collect(),
+                    grant,
+                    selection: BackendSelection {
+                        id: "linux-portal-pipewire",
+                        reason: "Portal ScreenCast + PipeWire preferred for continuous capture",
+                        caps: BackendCaps::empty(),
+                    },
+                };
+            }
             return match portal {
                 Some(provider) => Self {
                     provider,
-                    fallbacks: vec![enhancement()],
+                    fallbacks: Vec::new(),
                     grant,
                     selection: BackendSelection {
                         id: "linux-portal",
-                        reason: "portal forced by sandbox or MYSHOT_BACKEND",
+                        reason: "Portal ScreenCast + PipeWire preferred for continuous capture",
                         caps: BackendCaps::empty(),
                     },
                 },
@@ -411,17 +515,30 @@ impl CaptureService {
                 BackendCaps::empty()
             });
             if protocol_caps.can_capture() {
-                let mut fallbacks = Vec::new();
+                let direct = protocol_caps
+                    .wlr_screencopy
+                    .then(|| Box::new(WlrScreencopyCapture) as Box<dyn CaptureProvider>);
+                let mut fallbacks: Vec<Box<dyn CaptureProvider>> = Vec::new();
+                if direct.is_some() {
+                    fallbacks.push(enhancement());
+                }
+                if let Some(provider) = portal_pipewire {
+                    fallbacks.push(provider);
+                }
                 if let Some(provider) = portal {
                     fallbacks.push(provider);
                 }
                 return Self {
-                    provider: enhancement(),
+                    provider: direct.unwrap_or_else(enhancement),
                     fallbacks,
                     grant,
                     selection: BackendSelection {
                         id: "linux-wayland",
-                        reason: "Wayland Registry capture protocol available",
+                        reason: if protocol_caps.wlr_screencopy {
+                            "Wayland Registry wlr-screencopy detected; in-process wl_shm provider active with grim/KWin fallback"
+                        } else {
+                            "Wayland Registry capability detected; grim/KWin bridge active"
+                        },
                         caps: direct_caps,
                     },
                 };
@@ -432,7 +549,7 @@ impl CaptureService {
             if kde {
                 return Self {
                     provider: enhancement(),
-                    fallbacks: portal.into_iter().collect(),
+                    fallbacks: portal_pipewire.into_iter().chain(portal).collect(),
                     grant,
                     selection: BackendSelection {
                         id: "linux-wayland-kde",
@@ -441,7 +558,7 @@ impl CaptureService {
                     },
                 };
             }
-            if let Some(provider) = portal {
+            if let Some(provider) = portal_pipewire.or(portal) {
                 return Self {
                     provider,
                     fallbacks: vec![enhancement()],
@@ -512,14 +629,64 @@ impl CaptureService {
     pub fn displays(&self) -> Result<Vec<DisplayInfo>, PlatformError> {
         let mut providers = std::iter::once(&self.provider).chain(self.fallbacks.iter());
         let mut last = PlatformError::Unsupported("display enumeration");
+        let mut attempts = Vec::new();
         while let Some(provider) = providers.next() {
             match provider.displays() {
                 Ok(displays) => return Ok(displays),
-                Err(PlatformError::Unsupported(_)) => continue,
-                Err(error) => last = error,
+                Err(PlatformError::Unsupported(detail)) => {
+                    attempts.push(ProviderAttempt::unsupported(provider.id(), detail));
+                }
+                Err(error) => {
+                    attempts.push(ProviderAttempt::unavailable(provider.id(), &error));
+                    last = error;
+                }
             }
         }
-        Err(last)
+        Err(with_provider_attempts("显示器枚举失败", last, &attempts))
+    }
+
+    /// Return the provider chain that this host actually constructed.
+    ///
+    /// `BackendSelection` describes the policy decision. This trace also
+    /// includes the concrete adapter objects, which matters when a Wayland
+    /// protocol is detected but the current implementation still uses grim,
+    /// KWin, or Portal as the active provider.
+    pub fn selection_trace(&self) -> BackendSelectionTrace {
+        let detected_backend = match self.selection.id {
+            "linux-wayland" | "linux-wayland-kde" => "wayland-session",
+            "linux-portal" => "xdg-desktop-portal",
+            "linux-x11" => "x11-session",
+            "linux-unknown" => "unknown-session",
+            "windows-native" => "windows-native",
+            "macos-native" => "macos-native",
+            _ => self.selection.id,
+        };
+        let fallback_chain = self
+            .fallbacks
+            .iter()
+            .map(|provider| provider.id().to_owned())
+            .collect();
+        let mut rejected_backends = Vec::new();
+        if self.selection.reason.contains("protocol unavailable")
+            || self
+                .selection
+                .reason
+                .contains("protocols and portal unavailable")
+        {
+            rejected_backends.push("wayland-direct-capture".to_owned());
+        }
+        if self.selection.reason.contains("not implemented") {
+            rejected_backends.push("wayland-direct-capture".to_owned());
+        }
+        BackendSelectionTrace {
+            detected_backend: detected_backend.to_owned(),
+            selected_backend: self.selection.id.to_owned(),
+            active_backend: self.provider.id().to_owned(),
+            fallback_chain,
+            rejected_backends,
+            selection_reason: self.selection.reason.to_owned(),
+            capabilities: self.selection.caps.bits(),
+        }
     }
 
     pub fn capture(&self, request: CaptureRequest) -> Result<CapturedFrame, PlatformError> {
@@ -534,15 +701,25 @@ impl CaptureService {
         }
         let mut providers = std::iter::once(&self.provider).chain(self.fallbacks.iter());
         let mut last = PlatformError::Unsupported("capture target");
+        let mut attempts = Vec::new();
         while let Some(provider) = providers.next() {
             match provider.capture(request.clone()) {
                 Ok(frame) => return Ok(frame),
-                Err(PlatformError::Unsupported(_)) => continue,
-                Err(error @ PlatformError::Unavailable(_)) => last = error,
+                Err(PlatformError::Unsupported(detail)) => {
+                    attempts.push(ProviderAttempt::unsupported(provider.id(), detail));
+                }
+                Err(error @ PlatformError::Unavailable(_)) => {
+                    attempts.push(ProviderAttempt::unavailable(provider.id(), &error));
+                    last = error;
+                }
                 Err(error) => return Err(error),
             }
         }
-        Err(last)
+        Err(with_provider_attempts(
+            "截图 provider 链失败",
+            last,
+            &attempts,
+        ))
     }
 
     #[cfg(target_os = "linux")]
@@ -625,22 +802,37 @@ impl CaptureService {
                     .get(index - 1)
                     .ok_or_else(|| PlatformError::Unavailable("截图提供方序号无效".into()))?
             };
-            return provider.capture(request);
+            return provider.capture(request).map_err(|error| {
+                PlatformError::Unavailable(format!(
+                    "稳定截图 provider {} 失败: {error}",
+                    provider.id()
+                ))
+            });
         }
         let mut last = PlatformError::Unsupported("capture target");
         let mut providers = std::iter::once(&self.provider).chain(self.fallbacks.iter());
+        let mut attempts = Vec::new();
         for (index, provider) in providers.by_ref().enumerate() {
             match provider.capture(request.clone()) {
                 Ok(frame) => {
                     *selected = Some(index);
                     return Ok(frame);
                 }
-                Err(PlatformError::Unsupported(_)) => continue,
-                Err(error @ PlatformError::Unavailable(_)) => last = error,
+                Err(PlatformError::Unsupported(detail)) => {
+                    attempts.push(ProviderAttempt::unsupported(provider.id(), detail));
+                }
+                Err(error @ PlatformError::Unavailable(_)) => {
+                    attempts.push(ProviderAttempt::unavailable(provider.id(), &error));
+                    last = error;
+                }
                 Err(error) => return Err(error),
             }
         }
-        Err(last)
+        Err(with_provider_attempts(
+            "稳定截图 provider 链失败",
+            last,
+            &attempts,
+        ))
     }
 }
 
@@ -697,6 +889,7 @@ fn split_desktop_frame(
                 },
                 scale: display.scale,
                 source: format!("{}/display", frame.source),
+                damage: None,
             })
         })
         .collect()
@@ -730,6 +923,60 @@ pub struct BackendSelection {
     pub id: &'static str,
     pub reason: &'static str,
     pub caps: BackendCaps,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct BackendSelectionTrace {
+    pub detected_backend: String,
+    pub selected_backend: String,
+    pub active_backend: String,
+    pub fallback_chain: Vec<String>,
+    pub rejected_backends: Vec<String>,
+    pub selection_reason: String,
+    pub capabilities: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderAttempt {
+    pub provider: String,
+    pub result: &'static str,
+    pub detail: String,
+}
+
+impl ProviderAttempt {
+    fn unsupported(provider: &'static str, detail: &'static str) -> Self {
+        Self {
+            provider: provider.to_owned(),
+            result: "unsupported",
+            detail: detail.to_owned(),
+        }
+    }
+
+    fn unavailable(provider: &'static str, error: &PlatformError) -> Self {
+        Self {
+            provider: provider.to_owned(),
+            result: "unavailable",
+            detail: error.to_string(),
+        }
+    }
+}
+
+fn with_provider_attempts(
+    prefix: &str,
+    last: PlatformError,
+    attempts: &[ProviderAttempt],
+) -> PlatformError {
+    let trace = attempts
+        .iter()
+        .map(|attempt| {
+            format!(
+                "{}={}({})",
+                attempt.provider, attempt.result, attempt.detail
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" -> ");
+    PlatformError::Unavailable(format!("{prefix}: {last}; attempts: {trace}"))
 }
 
 #[cfg(target_os = "linux")]
@@ -814,6 +1061,7 @@ pub fn select_capture_backend(
 }
 #[cfg(test)]
 mod tests {
+    use super::super::core::PixelBuffer;
     use super::*;
     #[test]
     fn wayland_protocol_is_preferred() {
@@ -865,11 +1113,14 @@ mod tests {
                     pixels: super::super::core::PixelBuffer {
                         width: 1,
                         height: 1,
+                        stride: 4,
+                        format: super::super::core::PixelFormat::Rgba8888,
                         rgba: vec![0; 4],
                     },
                     origin: super::super::core::Point::default(),
                     scale: 1.,
                     source: "test".into(),
+                    damage: None,
                 })
             }
         }
@@ -931,6 +1182,7 @@ mod tests {
                     origin: super::super::core::Point::default(),
                     scale: 1.,
                     source: "fallback".into(),
+                    damage: None,
                 })
             }
         }
@@ -953,6 +1205,56 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(frame.source, "fallback");
+    }
+
+    #[test]
+    fn capture_session_pins_provider_and_collects_metrics() {
+        struct StableProvider;
+        impl CaptureProvider for StableProvider {
+            fn id(&self) -> &'static str {
+                "stable"
+            }
+            fn displays(&self) -> Result<Vec<DisplayInfo>, PlatformError> {
+                Ok(Vec::new())
+            }
+            fn capture(&self, _: CaptureRequest) -> Result<CapturedFrame, PlatformError> {
+                Ok(CapturedFrame {
+                    pixels: PixelBuffer::new(2, 2, vec![0; 16]).unwrap(),
+                    origin: super::super::core::Point::default(),
+                    scale: 1.,
+                    source: "stable/source".into(),
+                    damage: None,
+                })
+            }
+        }
+
+        let service = CaptureService::from_provider(
+            Box::new(StableProvider),
+            CapabilityGrant::allow([Capability::ScreenCapture]),
+            BackendSelection {
+                id: "stable",
+                reason: "contract test",
+                caps: BackendCaps::empty(),
+            },
+        );
+        let mut session = CaptureSession::new(&service);
+        for _ in 0..2 {
+            session
+                .capture(CaptureAction::Area(super::super::core::Rect {
+                    x: 0.,
+                    y: 0.,
+                    w: 2.,
+                    h: 2.,
+                }))
+                .unwrap();
+        }
+        assert_eq!(session.metrics().samples, 2);
+        assert_eq!(session.metrics().failed_samples, 0);
+        assert_eq!(session.metrics().provider.as_deref(), Some("stable"));
+        assert_eq!(
+            session.metrics().last_source.as_deref(),
+            Some("stable/source")
+        );
     }
 
     #[test]

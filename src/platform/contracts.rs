@@ -31,6 +31,7 @@ mod tests {
                 origin: Point::default(),
                 scale: 1.,
                 source: "test".into(),
+                damage: None,
             })
         }
     }
@@ -79,6 +80,23 @@ mod tests {
         assert_eq!(*provider.request.lock().unwrap(), Some(request));
         assert_eq!(frame.pixels.rgba.len(), 8);
         assert_eq!(frame.pixels.width * frame.pixels.height * 4, 8);
+        assert_eq!(frame.pixels.stride, 8);
+        assert_eq!(frame.pixels.format, PixelFormat::Rgba8888);
         assert!(frame.scale.is_finite() && frame.scale > 0.);
+    }
+
+    #[test]
+    fn pixel_buffer_pool_reuses_free_allocations_without_exceeding_capacity() {
+        let mut pool = PixelBufferPool::new(1);
+        let first = pool.acquire(8, 4).unwrap();
+        let capacity = first.rgba.capacity();
+        pool.release(first);
+        assert_eq!(pool.available(), 1);
+
+        let second = pool.acquire(8, 4).unwrap();
+        assert!(second.rgba.capacity() >= capacity);
+        pool.release(second);
+        pool.release(PixelBuffer::new(1, 1, vec![0; 4]).unwrap());
+        assert_eq!(pool.available(), 1);
     }
 }

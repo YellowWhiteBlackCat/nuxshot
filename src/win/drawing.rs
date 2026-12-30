@@ -68,6 +68,8 @@ impl Image {
         PixelBuffer {
             width: self.w as u32,
             height: self.h as u32,
+            stride: self.w as u32 * 4,
+            format: crate::platform::core::PixelFormat::Rgba8888,
             rgba,
         }
     }

@@ -126,8 +126,12 @@ fn directory(services: &PlatformServices) -> Result<PathBuf> {
 }
 
 fn success(services: &PlatformServices, message: &str) {
-    if preferences::current().notifications {
+    let preferences = preferences::current();
+    if preferences.notifications {
         let _ = services.notify("NuxShot", message);
+    }
+    if preferences.sounds {
+        let _ = services.play_sound("success");
     }
 }
 

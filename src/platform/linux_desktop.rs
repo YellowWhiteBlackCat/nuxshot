@@ -106,6 +106,32 @@ impl DesktopServices for LinuxDesktop {
         }
     }
 
+    fn play_sound(&self, sound: &str) -> Result<(), PlatformError> {
+        let sound = match sound {
+            "error" => "bell",
+            "success" => "complete",
+            _ => "message",
+        };
+        if let Ok(status) = Command::new("canberra-gtk-play")
+            .args(["-i", sound, "-V", "0.65"])
+            .status()
+            && status.success()
+        {
+            return Ok(());
+        }
+        let path = format!("/usr/share/sounds/freedesktop/stereo/{sound}.oga");
+        for player in ["pw-play", "paplay", "aplay"] {
+            if let Ok(status) = Command::new(player).arg(&path).status()
+                && status.success()
+            {
+                return Ok(());
+            }
+        }
+        Err(PlatformError::Unavailable(format!(
+            "无法播放桌面提示音: {sound}"
+        )))
+    }
+
     fn open_path(&self, path: &Path) -> Result<(), PlatformError> {
         let status = Command::new("xdg-open")
             .arg(path)
