@@ -615,9 +615,7 @@ impl PortalScreenCast {
             ))?
             .try_clone()
             .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        let path = String::try_from(value)
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        OwnedObjectPath::try_from(path)
+        OwnedObjectPath::try_from(value)
             .map_err(|error| PlatformError::Unavailable(error.to_string()))
     }
 

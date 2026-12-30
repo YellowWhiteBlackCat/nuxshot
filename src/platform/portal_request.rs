@@ -18,7 +18,6 @@ use zbus::{
 };
 
 const REQUEST_INTERFACE: &str = "org.freedesktop.portal.Request";
-const REQUEST_NAMESPACE: &str = "/org/freedesktop/portal/desktop/request";
 
 /// Call a portal method that completes through a `Request.Response` signal.
 ///
@@ -39,7 +38,6 @@ where
     let (code, results): (u32, HashMap<String, OwnedVariant>) = zbus::block_on(async {
         let rule = MatchRule::builder()
             .msg_type(Type::Signal)
-            .path_namespace(REQUEST_NAMESPACE)
             .interface(REQUEST_INTERFACE)
             .member("Response")
             .build()?;
