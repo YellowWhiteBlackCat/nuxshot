@@ -31,6 +31,12 @@ case "$artifact" in
     *.pkg.tar.*)
         bsdtar -tf "$artifact" | grep -Eq '(^|/)usr/bin/nuxshot$'
         bsdtar -tf "$artifact" | grep -q 'THIRD-PARTY-LICENSES.txt'
+        bsdtar -tf "$artifact" | grep -Eq '(^|/)\.PKGINFO$'
+        bsdtar -tf "$artifact" | grep -Eq '(^|/)\.BUILDINFO$'
+        bsdtar -tf "$artifact" | grep -Eq '(^|/)\.MTREE$'
+        bsdtar -xOf "$artifact" .PKGINFO | grep -q '^pkgname = nuxshot$'
+        bsdtar -xOf "$artifact" .BUILDINFO | grep -q '^pkgname = nuxshot$'
+        bsdtar -xOf "$artifact" .MTREE | gzip -t
         ;;
     *.msix)
         command -v makeappx.exe >/dev/null 2>&1 || command -v makeappx >/dev/null 2>&1 || true

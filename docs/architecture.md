@@ -190,6 +190,10 @@ the rendering/interaction host for the returned frames.
 
 ## Architecture health
 
+PipeWire 的 raw frame 转换使用共享 `PixelBufferPool`。`PixelBuffer` 携带一个受控的回收句柄，离开当前帧生命周期时自动把 RGBA allocation 归还到对应 pool。平台边界只传递已经验证的 RGBA 数据，业务层不持有 PipeWire buffer 或 DMA-BUF handle。这个机制限制了持续采样中的分配次数，同时保留普通 `PixelBuffer::new` 的独立所有权语义。
+
+快捷键注册返回 `ShortcutRegistration`，同时记录探测到的后端和实际注册后端。Linux Portal 失败并回退到 KGlobalAccel 时，UI、listener supervisor 和诊断输出使用实际注册后端，避免把“检测到 Portal”误报成“Portal 已生效”。
+
 The project is suitable for continued multi-platform development, with a
 healthy but incomplete boundary:
 

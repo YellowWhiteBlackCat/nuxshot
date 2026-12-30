@@ -50,12 +50,12 @@ scripts/detect-environment.sh
 - [x] `CaptureFrame` 增加统一 stride、format、scale 和 damage 元数据
 - [x] 新增 `CaptureSession`，管理持续采样生命周期、provider 固定和采样指标
 - [x] 新增并接入 `PixelBufferPool`，限制 PipeWire 多显示器合成的临时内存峰值
-- [ ] 将 raw PipeWire conversion 输出接入可回收 frame ownership，避免每帧转换重新分配
+- [x] 将 raw PipeWire conversion 输出接入可回收 frame ownership，避免每帧转换重新分配
 - [x] grim 区域/显示器路径避免 RGBA 与 Cairo BGRA 往返转换
 - [x] Cairo image surface、PNG、绘制上下文迁移到 `cairo-rs`
 - [x] GTK window、drawing area、input controllers 和 signal 迁移到 `gtk4` wrapper
 - [ ] 将 compositor provider 与长截图 `Strip` 完全解耦
-- [ ] 增加 provider contract mock，覆盖失败、重连和尺寸变化
+- [x] 增加 provider contract mock，覆盖失败、重连和尺寸变化
 - [x] 增加 `BackendSelectionTrace`，记录 detected、active、fallback chain
 
 ### Wayland direct
@@ -103,17 +103,17 @@ scripts/detect-environment.sh
 
 ### Shortcut supervisor
 
-- [ ] 扩展 `ShortcutProvider` 返回 registration
+- [x] 扩展 `ShortcutProvider` 返回 registration
 - [x] 增加 ShortcutHealth
 - [x] 增加 listener supervisor
 - [x] 将 listener 退出传回 UI
 - [x] listener 断线后 Portal/KGlobalAccel 自动重新注册
-- [ ] 区分 detected backend 和 registered backend
+- [x] 区分 detected backend 和 registered backend
 - [x] 增加 Portal session rebind
 - [x] 增加 KDE session rebind
 - [x] 增加 niri 配置片段生成器
 - [x] 增加 Hyprland 配置片段生成器
-- [ ] 增加配置备份和回滚
+- [x] 增加配置备份和回滚
 - [x] 在私有 D-Bus session 中加入 Portal GlobalShortcuts mock
 - [x] 在私有 D-Bus session 中加入 KGlobalAccel mock
 - [ ] 通过虚拟 keyboard 发送 Activated 事件并验证 UI health 回传
@@ -153,6 +153,7 @@ scripts/detect-environment.sh
 - [ ] 安装 linuxdeploy
 - [ ] 安装 linuxdeploy GTK plugin
 - [ ] 生成真实 deb、rpm、AppImage、Arch 制品
+- [x] Arch arm64 使用 portable `.pkg.tar.zst` 路径，包含 `.PKGINFO`、`.BUILDINFO` 和 `.MTREE`，等待 CI runner 真实验证
 - [ ] 执行目标发行版安装 smoke test
 
 ## CI 修复记录
@@ -165,6 +166,7 @@ scripts/detect-environment.sh
 
 - [ ] Windows x64 MSVC runner 编译
 - [ ] Windows ARM64 MSVC runner 编译
+- [x] Windows MSIX x64 版本校验与 ARM64 PE machine 校验
 - [ ] Windows SDK ARM64 linker
 - [ ] Windows ARM64 OCR runtime
 - [ ] Windows RegisterHotKey smoke test

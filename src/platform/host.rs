@@ -89,6 +89,15 @@ impl ShortcutProvider for GuardedShortcuts {
         }
         self.inner.register(bindings)
     }
+    fn register_with_status(
+        &self,
+        bindings: &[super::core::ShortcutBinding],
+    ) -> Result<super::core::ShortcutRegistration, PlatformError> {
+        if !self.grant.allows(Capability::GlobalShortcuts) {
+            return Err(PlatformError::PermissionDenied(Capability::GlobalShortcuts));
+        }
+        self.inner.register_with_status(bindings)
+    }
     fn unregister(&self) -> Result<(), PlatformError> {
         if !self.grant.allows(Capability::GlobalShortcuts) {
             return Err(PlatformError::PermissionDenied(Capability::GlobalShortcuts));
@@ -1120,13 +1129,7 @@ mod tests {
             fn capture(&self, request: CaptureRequest) -> Result<CapturedFrame, PlatformError> {
                 *self.0.lock().unwrap() = Some(request.target);
                 Ok(CapturedFrame {
-                    pixels: super::super::core::PixelBuffer {
-                        width: 1,
-                        height: 1,
-                        stride: 4,
-                        format: super::super::core::PixelFormat::Rgba8888,
-                        rgba: vec![0; 4],
-                    },
+                    pixels: super::super::core::PixelBuffer::new(1, 1, vec![0; 4]).unwrap(),
                     origin: super::super::core::Point::default(),
                     scale: 1.,
                     source: "test".into(),

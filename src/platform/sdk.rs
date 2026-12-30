@@ -4,7 +4,7 @@
 
 use super::core::{
     CaptureRequest, CapturedFrame, DisplayInfo, PixelBuffer, PlatformError, ShortcutBinding,
-    UserPaths,
+    ShortcutRegistration, UserPaths,
 };
 use std::{path::Path, time::Duration};
 
@@ -25,6 +25,17 @@ pub trait ShortcutProvider: Send + Sync {
         self.id()
     }
     fn register(&self, bindings: &[ShortcutBinding]) -> Result<(), PlatformError>;
+    fn register_with_status(
+        &self,
+        bindings: &[ShortcutBinding],
+    ) -> Result<ShortcutRegistration, PlatformError> {
+        self.register(bindings)?;
+        Ok(ShortcutRegistration::new(
+            self.detected_backend(),
+            self.id(),
+            bindings.len(),
+        ))
+    }
     fn unregister(&self) -> Result<(), PlatformError> {
         Ok(())
     }

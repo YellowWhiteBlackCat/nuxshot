@@ -65,13 +65,8 @@ impl Image {
     pub fn rgba(&self) -> PixelBuffer {
         let mut rgba = self.data.clone();
         swap_channels(&mut rgba);
-        PixelBuffer {
-            width: self.w as u32,
-            height: self.h as u32,
-            stride: self.w as u32 * 4,
-            format: crate::platform::core::PixelFormat::Rgba8888,
-            rgba,
-        }
+        PixelBuffer::new(self.w as u32, self.h as u32, rgba)
+            .expect("drawing buffer dimensions must fit PixelBuffer")
     }
     pub fn pixels(&self) -> &[u8] {
         &self.data

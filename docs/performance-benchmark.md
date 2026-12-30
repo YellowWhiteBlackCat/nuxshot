@@ -27,6 +27,10 @@ scripts/benchmark-capture.sh --compositor niri --provider nuxshot --frames 60
 
 每个采样都有硬超时。超时会先回收该采样的进程组，再以 `BLOCKED` 结果结束 profile，避免性能任务无限等待。
 
+PipeWire raw-frame conversion 使用共享 RGBA buffer pool。性能报告中的 `bytes_copied` 仍然表示从源平面到最终 RGBA 帧的实际复制字节数，不能把 allocation reuse 当作零复制。`allocations` 和 RSS 需要由 runner 的 allocator/RSS 采样补充，避免只依据应用内部计数推断性能门槛。
+
+当前代码级验收还包括 `PixelBuffer` drop 后自动归还 allocation 的单元测试，以及持续 PipeWire stream 使用共享 pool 的编译验证。它们属于 `contract-verified`，不替代真实 Portal ScreenCast 长截图的 P50/P95 和 RSS 证据。
+
 ## 输出字段
 
 ```json

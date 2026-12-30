@@ -1,7 +1,7 @@
 //! KDE global shortcut adapter.
 
 use super::{
-    core::{PlatformError, ShortcutBinding},
+    core::{PlatformError, ShortcutBinding, ShortcutRegistration},
     sdk::ShortcutProvider,
 };
 use crate::shortcuts::ShortcutAction;
@@ -444,6 +444,18 @@ impl ShortcutProvider for LinuxShortcuts {
                 }
             },
         }
+    }
+
+    fn register_with_status(
+        &self,
+        bindings: &[ShortcutBinding],
+    ) -> Result<ShortcutRegistration, PlatformError> {
+        self.register(bindings)?;
+        Ok(ShortcutRegistration::new(
+            self.detected_backend(),
+            self.id(),
+            bindings.len(),
+        ))
     }
 
     fn unregister(&self) -> Result<(), PlatformError> {

@@ -9,8 +9,8 @@
 当前直接依赖使用 `reqwest 0.13.6`、`sha2 0.11.3`、`base64 0.23.1`、`windows 0.101.0` 和 `windows-sys 0.101.0`。OCR 与 NSH 上游仍会传递引入旧主版本，锁文件保留这些独立版本以维持上游兼容。
 
 1. `check` 运行格式检查、Rust 检查、测试、TSX 类型检查和 desktop entry 校验。
-2. `linux-packages` 在 x86_64 和 arm64 runner 上编译真实二进制，生成 deb、rpm、AppImage 和 Arch 包。
-3. `windows-build` 编译 x64 与 arm64，生成 MSIX、portable zip，x64 额外生成 NSIS 安装程序。
+2. `linux-packages` 在 x86_64 和 arm64 runner 上编译真实二进制，生成 deb、rpm、AppImage 和 Arch 包。x86_64 使用 Arch `base-devel` 的 `makepkg`，arm64 使用 runner 上的 portable Arch archive 路径生成带 `.PKGINFO`、`.BUILDINFO` 和 `.MTREE` 的标准 `.pkg.tar.zst`，避免依赖没有 arm64 manifest 的 Arch Docker 镜像。
+3. `windows-build` 编译 x64 与 arm64，生成 MSIX、portable zip，x64 额外生成 NSIS 安装程序。x64 runner 对 x64 PE 执行 `--version` smoke，ARM64 runner 在 x64 宿主上做 PE machine 校验，原生 ARM64 启动验证必须在 Windows ARM64 runner 或设备完成。
 4. `macos-build` 编译 arm64 与 x86_64，生成 `.app`、zip 和校验文件。
 5. `release` 只响应 `v*` tag，把所有 runner 的制品上传到 GitHub Release。
 
@@ -49,7 +49,7 @@ packaging/macos/build-app.sh x86_64-apple-darwin
 
 每个制品都包含版本和架构。Linux 包、Windows 包和 macOS bundle 都包含项目许可证与第三方许可证清单。Linux、Windows 安装包、Windows portable 和 macOS zip 会生成同名 `.sha256` 文件。Release 上传 macOS zip，避免把 `.app` 目录拆成独立文件。
 
-CI 会使用 `scripts/validate-artifact.sh` 检查归档完整性、二进制路径、许可证和校验和。Windows runner 还使用 PowerShell 读取归档并校验 SHA-256，macOS runner 使用同一验证脚本。发布阶段会再次检查完整矩阵。Linux AppImage 使用 `linuxdeploy`，检测到 GTK 插件时会尝试把 GTK 运行库一并收集。
+CI 会使用 `scripts/validate-artifact.sh` 检查归档完整性、二进制路径、许可证和校验和。Arch 包还必须包含 `.PKGINFO` 并声明 `pkgname = nuxshot`。Windows runner 还使用 PowerShell 读取归档并校验 SHA-256，macOS runner 使用同一验证脚本。发布阶段会再次检查完整矩阵。Linux AppImage 使用 `linuxdeploy`，检测到 GTK 插件时会尝试把 GTK 运行库一并收集。
 
 ## 制品命名
 

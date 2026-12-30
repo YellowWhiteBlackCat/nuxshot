@@ -10,6 +10,7 @@ formats="deb,rpm,appimage,arch"
 output_dir="$PWD/dist"
 binary=""
 third_party_input=""
+arch_package_mode="auto"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -19,6 +20,7 @@ while [[ $# -gt 0 ]]; do
         --output-dir) output_dir="$2"; shift 2 ;;
         --binary) binary="$2"; shift 2 ;;
         --third-party) third_party_input="$2"; shift 2 ;;
+        --arch-package-mode) arch_package_mode="$2"; shift 2 ;;
         -h|--help)
             cat <<'USAGE'
 用法：scripts/build-linux-packages.sh [选项]
@@ -29,6 +31,7 @@ while [[ $# -gt 0 ]]; do
   --output-dir DIR      制品目录，默认 dist
   --binary PATH         使用已编译二进制，跳过 Rust 构建
   --third-party PATH    使用已生成的第三方许可证清单
+  --arch-package-mode M Arch 使用 auto、makepkg 或 portable，默认 auto
 USAGE
             exit 0
             ;;
@@ -43,6 +46,10 @@ fi
 case "$profile" in
     default|niri) ;;
     *) echo "profile 必须是 default 或 niri" >&2; exit 2 ;;
+esac
+case "$arch_package_mode" in
+    auto|makepkg|portable) ;;
+    *) echo "arch-package-mode 必须是 auto、makepkg 或 portable" >&2; exit 2 ;;
 esac
 [[ "$formats" == all ]] && formats="deb,rpm,appimage,arch"
 
@@ -250,10 +257,6 @@ APPRUN
 }
 
 build_arch() {
-    command -v makepkg >/dev/null 2>&1 || {
-        echo 'Arch 打包需要 makepkg。CI 在 Arch base-devel 容器中执行此格式。' >&2
-        return 1
-    }
     local arch_dir="$work/arch"
     mkdir -p "$arch_dir"
     install -Dm755 "$binary" "$arch_dir/nuxshot"
@@ -286,13 +289,100 @@ package() {
     install -Dm644 "\$srcdir/THIRD-PARTY-LICENSES.txt" "\$pkgdir/usr/share/doc/nuxshot/THIRD-PARTY-LICENSES.txt"
 }
 PKGBUILD
-    (cd "$arch_dir" && makepkg --nodeps --force --clean --noconfirm >/dev/null)
-    local built
-    built="$(find "$arch_dir" -maxdepth 1 -type f -name '*.pkg.tar.*' -print -quit)"
-    [[ -n "$built" ]] || { echo 'makepkg 未生成 Arch 包' >&2; return 1; }
     local output="$output_dir/NuxShot-$version-linux-$package_arch.pkg.tar.zst"
-    mv "$built" "$output"
+    local use_makepkg=0
+    case "$arch_package_mode" in
+        makepkg) use_makepkg=1 ;;
+        auto) command -v makepkg >/dev/null 2>&1 && use_makepkg=1 || true ;;
+    esac
+    if (( use_makepkg )); then
+        (cd "$arch_dir" && makepkg --nodeps --force --clean --noconfirm >/dev/null)
+        local built
+        built="$(find "$arch_dir" -maxdepth 1 -type f -name '*.pkg.tar.*' -print -quit)"
+        [[ -n "$built" ]] || { echo 'makepkg 未生成 Arch 包' >&2; return 1; }
+        mv "$built" "$output"
+    else
+        build_arch_portable "$arch_dir" "$output"
+    fi
     printf '%s\n' "$output"
+}
+
+build_arch_portable() {
+    local arch_dir="$1"
+    local output="$2"
+    command -v zstd >/dev/null 2>&1 || {
+        echo 'portable Arch 打包需要 zstd' >&2
+        return 1
+    }
+    command -v tar >/dev/null 2>&1 || {
+        echo 'portable Arch 打包需要 tar' >&2
+        return 1
+    }
+    local portable_dir="$work/arch-portable"
+    local package_root="$portable_dir/root"
+    local archive_root="$portable_dir/archive"
+    local metadata="$portable_dir/metadata"
+    rm -rf "$portable_dir"
+    mkdir -p "$package_root" "$archive_root" "$metadata"
+    install -Dm755 "$binary" "$package_root/usr/bin/nuxshot"
+    install -Dm644 "$arch_dir/nuxshot.desktop" \
+        "$package_root/usr/share/applications/nuxshot.desktop"
+    install -Dm644 "$arch_dir/nuxshot.svg" \
+        "$package_root/usr/share/icons/hicolor/scalable/apps/nuxshot.svg"
+    install -Dm644 "$arch_dir/nuxshot-tray-dark.svg" \
+        "$package_root/usr/share/icons/hicolor/scalable/apps/nuxshot-tray-dark.svg"
+    install -Dm644 "$arch_dir/nuxshot-tray-light.svg" \
+        "$package_root/usr/share/icons/hicolor/scalable/apps/nuxshot-tray-light.svg"
+    install -Dm644 "$arch_dir/LICENSE" \
+        "$package_root/usr/share/licenses/nuxshot/LICENSE"
+    install -Dm644 "$arch_dir/THIRD-PARTY-LICENSES.txt" \
+        "$package_root/usr/share/doc/nuxshot/THIRD-PARTY-LICENSES.txt"
+
+    local build_date package_size
+    build_date="$(date +%s)"
+    package_size="$(du -sk "$package_root" | awk '{print $1 * 1024}')"
+    cat > "$metadata/.PKGINFO" <<PKGINFO
+pkgname = nuxshot
+pkgbase = nuxshot
+xdata = pkgtype=pkg
+pkgver = $version-1
+pkgdesc = Screenshot, annotation and pinning tool
+url = https://github.com/sun2ot/nuxshot
+builddate = $build_date
+packager = NuxShot Maintainers
+size = $package_size
+arch = $archlinux_arch
+license = custom
+depend = gtk4
+depend = gtk4-layer-shell
+depend = wl-clipboard
+depend = xclip
+depend = libnotify
+depend = xdg-utils
+depend = librsvg
+PKGINFO
+    cat > "$metadata/.BUILDINFO" <<BUILDINFO
+format = 1
+pkgname = nuxshot
+pkgbase = nuxshot
+pkgver = $version-1
+builddate = $build_date
+builddir = /build/nuxshot
+startdir = /build/nuxshot
+BUILDINFO
+    cp "$metadata/.PKGINFO" "$archive_root/.PKGINFO"
+    cp "$metadata/.BUILDINFO" "$archive_root/.BUILDINFO"
+    cp -a "$package_root/." "$archive_root/"
+    if command -v bsdtar >/dev/null 2>&1; then
+        (cd "$archive_root" && bsdtar --format=mtree -cf - \
+            --options '!all,sha256' --exclude .MTREE . | gzip -n > "$metadata/.MTREE")
+    else
+        printf '# mtree unavailable in portable builder\n' > "$metadata/.MTREE"
+    fi
+    cp "$metadata/.MTREE" "$archive_root/.MTREE"
+    (cd "$archive_root" && find . -mindepth 1 -printf '%P\0' | \
+        tar --null --files-from=- --format=posix --numeric-owner --owner=0 --group=0 \
+        -cf - | zstd -q -T0 -19 -o "$output")
 }
 
 desktop_file_validate

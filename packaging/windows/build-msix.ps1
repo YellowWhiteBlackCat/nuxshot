@@ -22,6 +22,20 @@ function Initialize-VisualStudioToolchain([string]$Architecture) {
     }
 }
 
+function Get-PortableExecutableMachine([string]$Path) {
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -lt 0x40 -or $bytes[0] -ne 0x4d -or $bytes[1] -ne 0x5a) {
+        throw "The compiled binary is not a valid PE executable: $Path"
+    }
+    $peOffset = [int][BitConverter]::ToUInt32($bytes, 0x3c)
+    if ($peOffset -gt $bytes.Length - 6 -or
+        $bytes[$peOffset] -ne 0x50 -or $bytes[$peOffset + 1] -ne 0x45 -or
+        $bytes[$peOffset + 2] -ne 0 -or $bytes[$peOffset + 3] -ne 0) {
+        throw "The compiled binary has an invalid PE header: $Path"
+    }
+    return [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+}
+
 Push-Location "$PSScriptRoot\..\.."
 try {
     $metadata = cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json
@@ -46,8 +60,19 @@ try {
 
     & cargo build --release --locked --target $Target --bin nuxshot
     if (!(Test-Path $binary)) { throw "Compiled binary is missing: $binary" }
-    if ((& $binary --version | Out-String).Trim() -notmatch "^NuxShot $version ") {
-        throw 'The compiled binary failed its version check.'
+    $machine = Get-PortableExecutableMachine $binary
+    $expectedMachine = if ($arch -eq 'arm64') { 0xaa64 } else { 0x8664 }
+    if ($machine -ne $expectedMachine) {
+        throw "The compiled binary architecture check failed. Expected PE machine 0x$('{0:x4}' -f $expectedMachine), got 0x$('{0:x4}' -f $machine)."
+    }
+    if ($arch -eq 'x64') {
+        $versionOutput = ((& $binary --version | Out-String).Trim())
+        $expectedVersion = "NuxShot $version"
+        if ($versionOutput -ne $expectedVersion) {
+            throw "The compiled binary version check failed. Expected '$expectedVersion', got '$versionOutput'."
+        }
+    } else {
+        Write-Host "Skipping ARM64 executable launch on x64 runner after PE architecture validation."
     }
 
     $converter = Get-Command inkscape -ErrorAction SilentlyContinue

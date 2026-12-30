@@ -32,6 +32,7 @@ pub struct PipeWireConnection {
     health: Arc<Mutex<PipeWireHealth>>,
     _core_listener: pipewire::core::Listener,
     kind: PipeWireConnectionKind,
+    frame_pool: super::core::PixelBufferPool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,13 +115,26 @@ pub struct PipeWireFrame {
     pub restore_token: Option<String>,
 }
 
-#[derive(Default)]
 struct VideoCaptureState {
     format: Option<VideoInfoRaw>,
     frame: Option<PipeWireFrame>,
     error: Option<String>,
     stream_state: Option<String>,
     empty_dequeues: u32,
+    frame_pool: super::core::PixelBufferPool,
+}
+
+impl Default for VideoCaptureState {
+    fn default() -> Self {
+        Self {
+            format: None,
+            frame: None,
+            error: None,
+            stream_state: None,
+            empty_dequeues: 0,
+            frame_pool: super::core::PixelBufferPool::new(2),
+        }
+    }
 }
 
 enum MappedPipeWireData<'a> {
@@ -328,6 +342,7 @@ impl PipeWireConnection {
             health,
             _core_listener: core_listener,
             kind,
+            frame_pool: super::core::PixelBufferPool::new(4),
         })
     }
 
@@ -412,7 +427,9 @@ impl PipeWireConnection {
         .map_err(|error| {
             PlatformError::Unavailable(format!("PipeWire stream 创建失败: {error}"))
         })?;
-        let state = Arc::new(Mutex::new(VideoCaptureState::default()));
+        let mut initial_state = VideoCaptureState::default();
+        initial_state.frame_pool = self.frame_pool.clone();
+        let state = Arc::new(Mutex::new(initial_state));
         let capture_requested = Arc::new(AtomicBool::new(false));
         let capture_requested_for_listener = Arc::clone(&capture_requested);
         let health_for_listener = Arc::clone(&self.health);
@@ -575,12 +592,13 @@ impl PipeWireConnection {
                 let Ok(mut state) = state.lock() else {
                     return;
                 };
-                let Ok(pixels) = convert_video_frame(
+                let Ok(pixels) = convert_video_frame_into(
                     format.format(),
                     width,
                     height,
                     stride as u32,
                     &bytes[offset..end],
+                    &mut state.frame_pool,
                 ) else {
                     state.error = Some(format!(
                         "PipeWire video frame conversion failed for {:?} {}x{} stride={} bytes={} expected={} data_type={data_type:?} maxsize={} offset={} modifier={} mapped={}",
@@ -825,12 +843,25 @@ fn convert_video_format(format: spa::param::video::VideoFormat) -> Option<PipeWi
     }
 }
 
+#[cfg(test)]
 fn convert_video_frame(
     format: spa::param::video::VideoFormat,
     width: u32,
     height: u32,
     stride: u32,
     bytes: &[u8],
+) -> Result<super::core::PixelBuffer, PlatformError> {
+    let mut pool = super::core::PixelBufferPool::new(1);
+    convert_video_frame_into(format, width, height, stride, bytes, &mut pool)
+}
+
+fn convert_video_frame_into(
+    format: spa::param::video::VideoFormat,
+    width: u32,
+    height: u32,
+    stride: u32,
+    bytes: &[u8],
+    pool: &mut super::core::PixelBufferPool,
 ) -> Result<super::core::PixelBuffer, PlatformError> {
     let format =
         convert_video_format(format).ok_or(PlatformError::Unsupported("PipeWire video format"))?;
@@ -855,10 +886,10 @@ fn convert_video_frame(
             "PipeWire video buffer is truncated",
         ));
     }
-    let mut rgba = vec![0; super::core::PixelBuffer::required_bytes(width, height)?];
+    let mut pixels = pool.acquire(width, height)?;
     for y in 0..height as usize {
         let source = &bytes[y * stride as usize..];
-        let target = &mut rgba[y * row_bytes as usize..];
+        let target = &mut pixels.rgba[y * row_bytes as usize..];
         for x in 0..width as usize {
             let input = &source[x * 4..x * 4 + 4];
             let output = &mut target[x * 4..x * 4 + 4];
@@ -876,7 +907,7 @@ fn convert_video_frame(
             }
         }
     }
-    super::core::PixelBuffer::new(width, height, rgba)
+    Ok(pixels)
 }
 
 pub(crate) fn scale_to_milli(scale: f64) -> u32 {

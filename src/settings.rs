@@ -42,8 +42,8 @@ fn start_worker(host: &HostChannel, initial: Settings) {
             };
             let bindings = shortcuts::bindings(settings)?;
             use crate::platform::sdk::ShortcutProvider;
-            provider
-                .register(&bindings)
+            let registration = provider
+                .register_with_status(&bindings)
                 .map_err(|error| anyhow::anyhow!(error.to_string()))?;
             *active_bindings
                 .lock()
@@ -52,9 +52,10 @@ fn start_worker(host: &HostChannel, initial: Settings) {
                 let handle = provider
                     .start_listener(|action| tray::launch(action.command()))
                     .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-                let backend = provider.id().to_owned();
+                let backend = registration.registered_backend.clone();
                 let health_host = host.clone();
                 let reconnect_provider = Arc::clone(provider);
+                let health_provider = Arc::clone(provider);
                 let reconnect_bindings = Arc::clone(&active_bindings);
                 supervisor = Some(ShortcutSupervisor::start_with_reconnect(
                     handle,
@@ -64,13 +65,13 @@ fn start_worker(host: &HostChannel, initial: Settings) {
                             .lock()
                             .map_err(|_| "快捷键绑定状态锁已损坏".to_owned())?
                             .clone();
-                        reconnect_provider
-                            .register(&bindings)
+                        let registration = reconnect_provider
+                            .register_with_status(&bindings)
                             .map_err(|error| error.to_string())?;
                         let listener = reconnect_provider
                             .start_listener(|action| tray::launch(action.command()))
                             .map_err(|error| error.to_string())?;
-                        Ok((listener, reconnect_provider.id().to_owned()))
+                        Ok((listener, registration.registered_backend))
                     },
                     move |health| {
                         let warning = if matches!(
@@ -85,6 +86,8 @@ fn start_worker(host: &HostChannel, initial: Settings) {
                             "shortcutHealth",
                             json!({
                                 "backend": health.backend,
+                                "detected_backend": health_provider.detected_backend(),
+                                "registered_backend": health.backend,
                                 "state": format!("{:?}", health.state),
                                 "detail": health.detail,
                                 "retry_count": health.retry_count,
@@ -99,6 +102,8 @@ fn start_worker(host: &HostChannel, initial: Settings) {
                         "shortcutHealth",
                         json!({
                             "backend": health.backend,
+                            "detected_backend": registration.detected_backend,
+                            "registered_backend": health.backend,
                             "state": format!("{:?}", health.state),
                             "detail": health.detail,
                             "retry_count": health.retry_count,

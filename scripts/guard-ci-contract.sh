@@ -8,7 +8,7 @@ set -Eeuo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 workflow="$root/.github/workflows/ci.yml"
 isolated="$root/scripts/run-isolated-compositor.sh"
-python3 - "$workflow" "$root/Cargo.toml" "$isolated" "$root/packaging/windows/build-msix.ps1" "$root/src/platform.rs" "$root/src/platform/host.rs" <<'PY'
+python3 - "$workflow" "$root/Cargo.toml" "$isolated" "$root/packaging/windows/build-msix.ps1" "$root/src/platform.rs" "$root/src/platform/host.rs" "$root/scripts/build-linux-packages.sh" <<'PY'
 from pathlib import Path
 import re
 import sys
@@ -16,8 +16,10 @@ import sys
 workflow = Path(sys.argv[1]).read_text(encoding="utf-8")
 cargo = Path(sys.argv[2]).read_text(encoding="utf-8")
 isolated = Path(sys.argv[3]).read_text(encoding="utf-8")
+windows_script = Path(sys.argv[4]).read_text(encoding="utf-8")
 platform = Path(sys.argv[5]).read_text(encoding="utf-8")
 host = Path(sys.argv[6]).read_text(encoding="utf-8")
+linux_packages = Path(sys.argv[7]).read_text(encoding="utf-8")
 
 required_fragments = {
     "check job": "  check:\n",
@@ -39,10 +41,14 @@ required_fragments = {
     "ext-image-copy host route": "ExtImageCopyCapture",
     "Linux deb": "--format deb,rpm,appimage",
     "Linux Arch": "--format arch",
+    "portable Arch arm64 mode": "--arch-package-mode portable",
+    "Arch package runtime metadata": "pkgname = nuxshot",
     "Linux artifact validation": "scripts/validate-artifact.sh",
     "AppImage latest release": "releases/latest/download/linuxdeploy-${APPIMAGE_ARCH}.AppImage",
     "AppImage GTK plugin pinned source": "raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/${LINUXDEPLOY_GTK_REF}/linuxdeploy-plugin-gtk.sh",
     "Windows MSIX": "packaging/windows/build-msix.ps1",
+    "Windows PE architecture validation": "Get-PortableExecutableMachine",
+    "Windows ARM64 non-execution rule": "Skipping ARM64 executable launch",
     "Windows NSIS": "packaging/windows/build.ps1",
     "macOS app": "packaging/macos/build-app.sh",
     "release artifact download": "actions/download-artifact@v4",
@@ -51,7 +57,7 @@ required_fragments = {
     "release write permission": "      contents: write",
 }
 
-sources = workflow + cargo + platform + host
+sources = workflow + cargo + windows_script + platform + host + linux_packages
 missing = [label for label, fragment in required_fragments.items() if fragment not in sources]
 
 expected_targets = {

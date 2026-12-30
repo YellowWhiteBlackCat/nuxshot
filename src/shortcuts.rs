@@ -177,6 +177,11 @@ impl Settings {
         normalized.normalize()?;
         let parent = path.parent().context("配置路径缺少父目录")?;
         fs::create_dir_all(parent)?;
+        if path.is_file() {
+            let backup = Self::backup_path(path);
+            fs::copy(path, &backup)
+                .with_context(|| format!("无法创建配置备份 {}", backup.display()))?;
+        }
         let mut file = NamedTempFile::new_in(parent)?;
         writeln!(file, "[shortcuts]")?;
         for action in ShortcutAction::ALL {
@@ -193,6 +198,29 @@ impl Settings {
             "preferences={}",
             serde_json::to_string(&normalized.preferences)?
         )?;
+        file.as_file_mut().sync_all()?;
+        file.persist(path).map_err(|error| error.error)?;
+        Ok(())
+    }
+
+    /// Returns the sidecar backup created by the last successful save.
+    pub fn backup_path(path: &Path) -> PathBuf {
+        let mut backup = path.as_os_str().to_owned();
+        backup.push(".bak");
+        PathBuf::from(backup)
+    }
+
+    /// Restores the sidecar backup using the same atomic replacement path as
+    /// normal saves. The backup remains available for a second rollback.
+    #[allow(dead_code)]
+    pub fn rollback_from(path: &Path) -> Result<()> {
+        let backup = Self::backup_path(path);
+        let content =
+            fs::read(&backup).with_context(|| format!("无法读取配置备份 {}", backup.display()))?;
+        let parent = path.parent().context("配置路径缺少父目录")?;
+        fs::create_dir_all(parent)?;
+        let mut file = NamedTempFile::new_in(parent)?;
+        file.write_all(&content)?;
         file.as_file_mut().sync_all()?;
         file.persist(path).map_err(|error| error.error)?;
         Ok(())
@@ -518,6 +546,30 @@ mod tests {
         assert_eq!(loaded.shortcuts[0], "ctrl+alt+x");
         assert_eq!(loaded.shortcuts[1], ShortcutAction::Pin.default_keys());
         assert!(loaded.shortcuts[2].is_empty());
+    }
+
+    #[test]
+    fn save_creates_backup_and_rollback_restores_previous_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.ini");
+        let first = Settings::from_values([
+            "ctrl+alt+a".into(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ]);
+        first.save_to(&path).unwrap();
+        let second = Settings::from_values([
+            "ctrl+alt+b".into(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ]);
+        second.save_to(&path).unwrap();
+        assert!(Settings::backup_path(&path).is_file());
+        assert_eq!(Settings::load_from(&path).unwrap(), second);
+        Settings::rollback_from(&path).unwrap();
+        assert_eq!(Settings::load_from(&path).unwrap(), first);
     }
 
     #[test]

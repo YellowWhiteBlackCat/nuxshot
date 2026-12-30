@@ -148,6 +148,7 @@ Windows ARM64 OCR runtime 仍然需要单独验收。OCR 能力缺失不能影�
 | --- | --- | --- |
 | Strip overlap matcher | 已有 | 双向位移、重叠置信度、反向滚动忽略、sticky seam 防护 |
 | Stable provider | 已有 | `CaptureSession` 固定首次成功 provider，并记录 samples、耗时、frame size 和 source |
+| Provider contract mock | 已有 | contract suite 覆盖首次成功后固定 provider、模拟断线错误和尺寸变化输入 |
 | Frame metadata | 已有 | stride、format、scale、damage 契约 |
 | Raw Wayland frame | 已实现 wlroots shm path | 进程内 Rust provider 覆盖单显示器桌面、显示器和区域，失败时回退 grim/KWin/Portal |
 | PipeWire stream | 已实现代码契约，真实 session 待验收 | stream node selection、raw format negotiation、buffer dequeue、RGBA conversion、multi-display compose、health 和 recovery 已有 Rust 实现 |
@@ -164,6 +165,7 @@ Windows ARM64 OCR runtime 仍然需要单独验收。OCR 能力缺失不能影�
 | --- | --- | --- |
 | Portal detection | introspection 检查 GlobalShortcuts | contract-verified |
 | Portal registration | CreateSession、BindShortcuts、Response | contract-verified |
+| Registration backend report | `ShortcutRegistration` separates detected and registered backend, including Portal→KGlobalAccel fallback | contract-verified |
 | listener health | Registered、Degraded、Disconnected | contract-verified |
 | rebind | Portal session 重建和 bindings 重新注册 | source-level verified |
 | compositor bridge | `nuxshot shortcut-snippet niri|hyprland` | contract-verified |
