@@ -167,8 +167,24 @@ impl PortalGlobalShortcuts {
             ))?
             .try_clone()
             .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        OwnedObjectPath::try_from(value)
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))
+        OwnedObjectPath::try_from(value.try_clone().map_err(|error| {
+            PlatformError::Unavailable(format!("portal shortcut session_handle clone failed: {error}"))
+        })?)
+        .or_else(|object_error| {
+            String::try_from(value)
+                .map_err(|string_error| {
+                    PlatformError::Unavailable(format!(
+                        "portal shortcut session_handle is neither object path ({object_error}) nor string ({string_error})"
+                    ))
+                })
+                .and_then(|path| {
+                    OwnedObjectPath::try_from(path).map_err(|path_error| {
+                        PlatformError::Unavailable(format!(
+                            "portal shortcut session_handle string is not an object path: {path_error}"
+                        ))
+                    })
+                })
+        })
     }
 
     fn close_path(&self, path: &OwnedObjectPath) -> Result<(), PlatformError> {

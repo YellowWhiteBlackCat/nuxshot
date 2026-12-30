@@ -635,8 +635,24 @@ impl PortalScreenCast {
             ))?
             .try_clone()
             .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        OwnedObjectPath::try_from(value)
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))
+        OwnedObjectPath::try_from(value.try_clone().map_err(|error| {
+            PlatformError::Unavailable(format!("portal session_handle clone failed: {error}"))
+        })?)
+        .or_else(|object_error| {
+            String::try_from(value)
+                .map_err(|string_error| {
+                    PlatformError::Unavailable(format!(
+                        "portal session_handle is neither object path ({object_error}) nor string ({string_error})"
+                    ))
+                })
+                .and_then(|path| {
+                    OwnedObjectPath::try_from(path).map_err(|path_error| {
+                        PlatformError::Unavailable(format!(
+                            "portal session_handle string is not an object path: {path_error}"
+                        ))
+                    })
+                })
+        })
     }
 
     fn stream_descriptors(
@@ -1262,6 +1278,33 @@ mod tests {
             Err(PlatformError::InvalidData(
                 "PipeWire ScreenCast node id matched multiple registry entries"
             ))
+        );
+    }
+
+    #[test]
+    fn decodes_portal_session_handle_as_object_path() {
+        let results = HashMap::from([(
+            "session_handle".to_owned(),
+            OwnedVariant::try_from(zbus::Variant::from(
+                OwnedObjectPath::try_from("/org/freedesktop/portal/session/mock").unwrap(),
+            ))
+            .unwrap(),
+        )]);
+        assert_eq!(
+            PortalScreenCast::session_path(&results).unwrap().as_str(),
+            "/org/freedesktop/portal/session/mock"
+        );
+    }
+
+    #[test]
+    fn decodes_legacy_portal_session_handle_string() {
+        let results = HashMap::from([(
+            "session_handle".to_owned(),
+            OwnedVariant::from(Str::from("/org/freedesktop/portal/session/legacy")),
+        )]);
+        assert_eq!(
+            PortalScreenCast::session_path(&results).unwrap().as_str(),
+            "/org/freedesktop/portal/session/legacy"
         );
     }
 }

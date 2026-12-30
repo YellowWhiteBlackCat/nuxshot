@@ -350,12 +350,12 @@ fn screencast_probe() -> Result<()> {
             // The private D-Bus mock returns a descriptor solely to verify Unix FD
             // transfer. It is not a PipeWire server, so attaching a core here
             // would wait for a handshake that the mock intentionally cannot send.
-            let negotiation = portal
-                .negotiate()
-                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            let negotiation = portal.negotiate().map_err(|error| {
+                anyhow::anyhow!("Portal ScreenCast negotiation failed: {error}")
+            })?;
             let fd = portal
                 .open_pipewire_remote_fd(&negotiation)
-                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+                .map_err(|error| anyhow::anyhow!("Portal OpenPipeWireRemote failed: {error}"))?;
             drop(fd);
             portal
                 .close()
@@ -372,7 +372,9 @@ fn screencast_probe() -> Result<()> {
             let mut session = platform::linux_portal::PortalPipeWireSession::new(portal);
             let frames = session
                 .capture_frames(std::time::Duration::from_secs(3))
-                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+                .map_err(|error| {
+                    anyhow::anyhow!("Portal/PipeWire frame capture failed: {error}")
+                })?;
             let connection_kind = "portal-remote".to_owned();
             let node_count = frames
                 .iter()
