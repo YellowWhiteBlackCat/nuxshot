@@ -15,8 +15,9 @@
 | libspa video/buffer | `pipewire 0.10.1` re-export | `VideoInfoRaw`、SPA raw format POD、chunk、data plane、BGRx/BGRA/RGBx/RGBA conversion boundary | 已接入 |
 | Wayland | `wayland-client 0.31.15` | Registry、output、wl_shm、事件队列 | 已接入 |
 | Wayland image copy | `wayland-protocols 0.32.13` staging | `ext-image-copy-capture-v1`、output image source、进程内 wl_shm 原始帧 | provider 已接入，真实 compositor session 待验收 |
+| Wayland xx-hotkey | `wayland-scanner 0.31.11` + vendored upstream MIT XML | niri/Hyprland 原生全局快捷键注册和触发事件 | adapter 已接入。该协议尚未进入本项目固定的 `wayland-protocols` crate，保留 XML 和替换 TODO |
 | wlroots | `wayland-protocols-wlr 0.3.12` | `zwlr-screencopy-v1` | 已接入 |
-| D-Bus | `zbus 6.11.0` | Portal、Notifications、GlobalShortcuts、KGlobalAccel | 已接入 |
+| D-Bus | `zbus 6.11.1` | Portal、Notifications、GlobalShortcuts、KGlobalAccel | 已接入 |
 | X11 | `x11rb 0.14.0` | XGetImage、EWMH、窗口位置和属性 | 已接入 |
 | 通用错误与序列化 | `anyhow 1.0.105`、`serde 1.0.230`、`serde_json 1.0.157` | 错误、配置和契约数据 | 已接入 |
 | HTTP、摘要和编码 | `reqwest 0.13.6`、`sha2 0.11.3`、`base64 0.23.1` | 更新器、模型下载和制品校验 | 已接入 |

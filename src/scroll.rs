@@ -167,10 +167,8 @@ impl Strip {
             "滚动期间显示比例发生变化"
         );
         let Some(delta) = displacement(&self.last, &next) else {
-            // Always advance the reference frame. If the user scrolls faster
-            // than one sampling interval, comparing against an old frame can
-            // make the next displacement exceed the match range forever.
-            self.last = next;
+            // A transient overlay or a jump is not a valid stitching anchor.
+            // Advancing here silently removed the missing rows on the next match.
             return Ok(PushResult::Unmatched);
         };
         // A reverse wheel tick must not become the new stitching anchor. If it
@@ -519,6 +517,11 @@ mod tests {
         };
         let mut strip = Strip::new(frame(0)?);
         assert_eq!(strip.push(frame(0)?)?, PushResult::Unmatched);
+        assert_eq!(strip.push(frame(310)?)?, PushResult::Unmatched);
+        assert_eq!(
+            strip.push(Image::new(w as i32, 240)?)?,
+            PushResult::Unmatched
+        );
         for y in [73, 166, 254, 310] {
             assert_eq!(strip.push(frame(y)?)?, PushResult::Appended)
         }

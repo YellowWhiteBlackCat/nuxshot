@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
+serde_json = "1.0.158"
 tempfile = "3.27.0"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 
@@ -39,6 +39,7 @@ base64 = "0.23.1"
 [target.'cfg(target_os = "linux")'.dependencies]
 cairo-rs = { version = "0.22.11", features = ["png"] }
 async-io = "2.7.0"
+bitflags = "2.13.3"
 gdk4-x11 = "0.11.5"
 gtk4-layer-shell = "0.9.0"
 nsh-platform-linux = { version = "=0.11.1", default-features = false, features = ["js"] }
@@ -48,10 +49,12 @@ ksni = { version = "0.4.0", features = ["blocking"] }
 memmap2 = "0.9.12"
 pipewire = "0.10.1"
 wayland-client = "0.31.15"
+wayland-backend = "0.3.17"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
+wayland-scanner = "0.31.11"
 x11rb = { version = "0.14.0", features = ["image"] }
-zbus = { version = "6.11.0", default-features = false, features = ["default-rt", "proxy"] }
+zbus = { version = "6.11.1", default-features = false, features = ["default-rt", "proxy"] }
 
 [target.'cfg(any(target_os = "linux", windows))'.build-dependencies]
 nsh-base = { version = "=0.11.1", default-features = false }

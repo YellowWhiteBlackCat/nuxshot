@@ -35,7 +35,11 @@ required_portal = (
     "connection.open_stream",
     "PipeWire ScreenCast node id matched multiple registry entries",
     "pixels: frame.pixels",
+    "struct ActivePipeWireStream",
+    "scale_milli: super::pipewire::scale_to_milli(descriptor.scale)",
+    "self.active_streams.remove(&descriptor.node_id)",
 )
+required_portal += ("u64::from(y) * u64::from(frame.pixels.height)",)
 
 missing = [item for item in required_pipewire if item not in pipewire]
 missing += [item for item in required_portal if item not in portal]

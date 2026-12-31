@@ -74,10 +74,11 @@ pub fn current_status(tray: bool) -> Value {
         "wayland_protocols": {
             "ext_image_copy_capture": wayland_caps.ext_image_copy_capture,
             "wlr_screencopy": wayland_caps.wlr_screencopy,
+            "xx_hotkey": wayland_caps.hotkeys,
             "wl_output": wayland_caps.outputs
         },
         "desktop": desktop,
-        "shortcuts": "Portal GlobalShortcuts（接口探测）/ KDE KGlobalAccel（失败回退）",
+        "shortcuts": "Portal GlobalShortcuts → Wayland xx-hotkey-v1 → KDE KGlobalAccel",
         "shortcut_config_bridge": "nuxshot shortcut-snippet niri|hyprland",
         "shortcut_registration": "diagnose 只探测后端，不注册快捷键",
         "shortcut_health": "NotStarted",

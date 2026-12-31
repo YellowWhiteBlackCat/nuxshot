@@ -33,7 +33,7 @@
 scripts/detect-environment.sh
 ```
 
-2026 年 12 月 29 日当前工作环境的关键事实如下。
+2026 年 12 月 31 日当前工作环境的关键事实如下。每次验收仍需用脚本生成新的 manifest，表内数据只描述本机能力边界。
 
 | 项目 | 当前值 |
 | --- | --- |
@@ -74,8 +74,8 @@ scripts/test-desktop-bus.sh
 | Profile | 当前目标 | 当前状态 |
 | --- | --- | --- |
 | Weston headless | registry、seat、output、D-Bus 隔离和失败诊断 | 可运行，当前没有标准 screencopy 协议 |
-| niri nested | niri socket、screencopy、grim、NuxShot full capture | 本机隔离协议路径已通过 |
-| Hyprland headless | Aquamarine headless、screencopy、输入和截图 | 当前 headless allocator 阻塞，脚本报告 BLOCKED |
+| niri nested | niri socket、screencopy、grim、NuxShot full capture | 私有 Weston → niri 隔离 capture 已通过 |
+| Hyprland headless | Aquamarine headless、screencopy、输入和截图 | 直接 Aquamarine headless BLOCKED，私有 KWin virtual parent capture 已通过 |
 | sway headless | wlroots headless 和截图 | 工具存在时自动加入矩阵 |
 | labwc headless | wlroots headless 和截图 | 工具存在时自动加入矩阵 |
 
@@ -214,8 +214,7 @@ Rust binding 和进程内 `wl_shm` buffer。
 7. 输出统一 `CapturedFrame`。
 8. 保留 grim 作为兼容回退。
 
-当前状态是代码和 host 路由已完成，仍需在 niri/其他真实 compositor session
-验收。dmabuf、直接多输出组合和 session 性能数据继续保留在后续队列。
+当前状态是代码和 host 路由已完成。niri 与 Hyprland 的私有隔离应用 capture 已通过，真实桌面通知、快捷键触发、长截图交互、dmabuf、多输出热插拔和 session 性能数据继续保留在后续队列。
 
 ### Portal ScreenCast + PipeWire 实现计划
 
@@ -344,6 +343,7 @@ pub trait ShortcutProvider: Send + Sync {
 
 ```text
 Portal GlobalShortcuts
+  -> native Wayland xx-hotkey-v1
   -> KDE KGlobalAccel
   -> compositor config bridge
   -> Unsupported with actionable error
@@ -400,6 +400,8 @@ fallback_reason
 - 快捷键 supervisor
 - 多显示器几何模型
 - Arch 打包
+- 私有 niri 与 Hyprland capture session
+- PipeWire benchmark 阶段化诊断和失败清理
 
 需要额外环境：
 

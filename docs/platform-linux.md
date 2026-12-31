@@ -21,7 +21,7 @@ Linux 当前环境先运行 `scripts/detect-environment.sh`。niri、Hyprland、
 Portal ScreenCast 的控制面 adapter 已经实现 CreateSession、SelectSources、Start、
 Response、OpenPipeWireRemote 和 Close。Screenshot、ScreenCast 与 GlobalShortcuts 的
 Response 等待统一由 `portal_request` 公共层负责。它在请求方法前注册 match stream，
-按 request object path 过滤信号，并在 10 秒后返回带阶段信息的错误。PipeWire remote core 通过官方 Rust binding 接入，并通过 registry sync barrier 枚举 remote node。`PortalPipeWireConnection` 现在按 Portal stream descriptor 精确选择 node，协商 BGRx、BGRA、RGBx、RGBA，使用 `MAP_BUFFERS` dequeue buffer，校验 chunk offset、size、stride 和数据范围，直接使用已映射的 MemPtr，必要时 mmap MemFd 或 linear DMA-BUF，再统一转换为 RGBA `PixelBuffer`。非线性 DMA-BUF modifier 明确返回 GPU import 未实现，避免把 tiled layout 当作线性像素读取。帧同时携带 node id、position、logical size、scale、modifier、stride、timestamp、source id 和 restore token。`PortalPipeWireSession` 负责保存 restore token、报告健康状态，并在断线后重新执行 Start、OpenPipeWireRemote、node enumeration 和 format negotiation。`PortalPipeWireCapture` 通过专用 `nuxshot-pipewire-capture` worker 复用一个 Portal session 和 restricted PipeWire core，连续采样不会每帧重新申请 ScreenCast 权限。worker 是唯一持有 PipeWire `Rc` 句柄的线程，业务线程只通过 `CaptureProvider` 收发平台无关的帧。
+按 request object path 过滤信号，并在 10 秒后返回带阶段信息的错误。PipeWire remote core 通过官方 Rust binding 接入，并通过 registry sync barrier 枚举 remote node。`PortalPipeWireConnection` 现在按 Portal stream descriptor 精确选择 node，协商 BGRx、BGRA、RGBx、RGBA，使用 `MAP_BUFFERS` dequeue buffer，校验 chunk offset、size、stride 和数据范围，直接使用已映射的 MemPtr，必要时 mmap MemFd 或 linear DMA-BUF，再统一转换为 RGBA `PixelBuffer`。非线性 DMA-BUF modifier 明确返回 GPU import 未实现，避免把 tiled layout 当作线性像素读取。帧同时携带 node id、position、logical size、scale、modifier、stride、timestamp、source id 和 restore token。缓存 stream 同时绑定 Portal 的 position、size、scale，几何或 DPI 变化会销毁旧 stream 并重新协商，防止热插拔后沿用旧格式。混合 DPI 合成使用整数 nearest-neighbor 索引，避免在每个像素上重复执行浮点除法。`PortalPipeWireSession` 负责保存 restore token、报告健康状态，并在断线后重新执行 Start、OpenPipeWireRemote、node enumeration 和 format negotiation。`PortalPipeWireCapture` 通过专用 `nuxshot-pipewire-capture` worker 复用一个 Portal session 和 restricted PipeWire core，连续采样不会每帧重新申请 ScreenCast 权限。worker 是唯一持有 PipeWire `Rc` 句柄的线程，业务线程只通过 `CaptureProvider` 收发平台无关的帧。
 
 代码级 raw-frame contract 已完成。真实 niri 隔离 session 已通过 `xdg-desktop-portal`、PipeWire graph、node selection、linear DMA-BUF 首帧映射和 RGBA 转换。多显示器 hotplug、滚动拼接和 release 性能仍必须继续验收，不能把 mock D-Bus 的 FD smoke 当作真实帧证据。
 
@@ -29,7 +29,13 @@ Response 等待统一由 `portal_request` 公共层负责。它在请求方法�
 
 快捷键启动时会先检查 `org.freedesktop.portal.Desktop` 是否提供 `GlobalShortcuts` 接口。
 
-Portal 注册失败时会回退到 KDE KGlobalAccel。最终后端通过 `nuxshot diagnose` 和控制中心状态上报。
+Portal 注册失败时，Wayland 会话优先尝试 `xx-hotkey-v1`，再回退到 KDE KGlobalAccel。
+该 adapter 通过 `wayland-scanner` 生成客户端绑定，监听器线程独占 Wayland queue，初始绑定
+必须收到 `bound` 或 `denied` 响应后才报告成功。Portal 注册成功后，如果 Portal listener
+本身启动失败，也会沿同一条链路重建到 native Wayland，再到 KDE，并保留每一级原始错误。
+最终后端通过 `nuxshot diagnose` 和控制中心状态上报。只有 compositor 实际广告
+`xx_hotkey_manager_v1` 时才进入 native Wayland 路径。niri 和 Hyprland 的支持取决于当前
+版本与配置，不能由桌面名称推断。真实 niri/Hyprland listener session 仍需要隔离会话证据。
 
 niri 或 Hyprland 没有可用 Portal 时，可以生成不写入用户文件的配置片段。
 
@@ -40,7 +46,8 @@ nuxshot shortcut-snippet hyprland
 
 用户确认片段后再手动写入配置，之后重新运行 `nuxshot diagnose` 和快捷键 session smoke。
 
-监听线程必须持续运行。消息流结束时必须写入 stderr，并且不能让控制中心继续显示成功状态。
+监听线程必须持续运行。Portal 消息流或 Wayland queue 结束时必须写入 stderr，并且不能让
+控制中心继续显示成功状态。
 
 `ShortcutSupervisor` 已经管理 listener 生命周期、健康状态、指数退避重连和 UI 回传。Portal 与 KGlobalAccel 重连都会重新注册绑定并重建 listener。重连本身失败时才报告 `Disconnected`，并保留失败次数和原始错误。
 
@@ -112,6 +119,6 @@ scripts/guard-pipewire-contract.sh
 wl_shm、grim PNG、KWin raw pipe 和 Portal 文件读取的真实数据，再继续实现 PipeWire
 stream frame mapping。
 
-最终捕获顺序是进程内 `ext-image-copy-capture-v1`、进程内 `wlr-screencopy`、grim bridge、Portal ScreenCast + PipeWire、Portal Screenshot。`ext-image-copy-capture-v1` 使用 `wayland-protocols 0.32.13` 的 staging Rust binding 和客户端 `wl_shm` buffer，当前按单输出服务并把多输出交给后续 provider。核心 provider 契约和长截图算法可以在没有真实桌面会话的主机上继续开发，真实 niri 和 Hyprland 仍是 session 验收任务。Hyprland 当前系统包仍会被 headless renderer 阻塞，必须保留 BLOCKED 原因。
+最终捕获顺序是进程内 `ext-image-copy-capture-v1`、进程内 `wlr-screencopy`、grim bridge、Portal ScreenCast + PipeWire、Portal Screenshot。`ext-image-copy-capture-v1` 使用 `wayland-protocols 0.32.13` 的 staging Rust binding 和客户端 `wl_shm` buffer，当前按单输出服务并把多输出交给后续 provider。niri nested 和 Hyprland 私有 KWin virtual parent 的应用 capture 已完成隔离 session 验收。核心 provider 契约和长截图算法仍可以在没有真实桌面会话的主机上继续开发，真实 niri/Hyprland 通知、快捷键触发、长截图交互和 PipeWire hotplug/性能仍是后续 session 验收任务。Hyprland 直接 Aquamarine headless 仍被 renderer 阻塞，必须保留 BLOCKED 原因。
 
 隔离 profile 与宿主 session 的验收边界见 `docs/isolated-compositor-testing.md`。profile 启动失败时必须记录为环境状态，并继续推进 provider contract、协议绑定、诊断和算法测试。

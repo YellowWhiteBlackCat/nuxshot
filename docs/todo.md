@@ -92,6 +92,8 @@ scripts/detect-environment.sh
 - [x] 让 format negotiation 使用 Portal stream size，并固定 linear modifier 以保证 MAP_BUFFERS 可映射
 - [x] 将临时 dequeue 空 buffer 视为可恢复状态，并在 timeout 诊断中报告 stream state 和计数
 - [x] 拒绝重复的 Portal stream node 匹配，避免把 stale graph 误映射到错误显示器
+- [x] 将缓存 stream 绑定到 position、size、scale，几何变化时销毁并重新协商，避免 hotplug/DPI 变化继续复用旧格式
+- [x] PipeWire 混合 DPI 重采样改用整数 nearest-neighbor 索引，减少逐像素浮点换算
 - [x] 统一 Portal Response 订阅顺序，修复快速响应导致的 ScreenCast、Screenshot、GlobalShortcuts 假性超时
 - [x] 增加 `scripts/guard-pipewire-contract.sh` 守护 session 复用和 raw-frame 公共边界
 - [x] PipeWire 单帧交付和单 stream 合成移除不必要的整帧 clone
@@ -100,6 +102,7 @@ scripts/detect-environment.sh
 - [ ] 在真实 Portal remote 上完成 node remove、显示器 hotplug 和恢复 session 验收
 - [ ] 运行 Portal ScreenCast + PipeWire 长截图性能对比并记录 P50/P95、峰值 RSS 和复制次数
 - [x] 在真实 niri Portal remote 上运行 `scripts/benchmark-capture.sh --provider pipewire`，debug 结果已记录，release 结果待采集
+- [x] benchmark 入口增加独立总超时和 Portal/PipeWire 阶段诊断，超时后保留失败等级和清理路径
 
 ### Shortcut supervisor
 
@@ -113,6 +116,8 @@ scripts/detect-environment.sh
 - [x] 增加 KDE session rebind
 - [x] 增加 niri 配置片段生成器
 - [x] 增加 Hyprland 配置片段生成器
+- [x] 增加 Wayland `xx-hotkey-v1` adapter，优先于 KDE 回退并返回真实 bound/denied 状态
+- [x] 为实验性 `xx-hotkey-v1` 保留上游 MIT XML、`wayland-scanner` 版本和替换边界
 - [x] 增加配置备份和回滚
 - [x] 在私有 D-Bus session 中加入 Portal GlobalShortcuts mock
 - [x] 在私有 D-Bus session 中加入 KGlobalAccel mock
@@ -123,7 +128,7 @@ scripts/detect-environment.sh
 - [ ] Weston profile 作为协议和失败路径基线
 - [x] niri nested profile 启动并探测 `zwlr-screencopy-manager-v1`
 - [ ] niri nested profile 运行 `nuxshot diagnose`
-- [ ] niri nested profile 运行 `nuxshot full` 和 grim 同尺寸校验
+- [x] niri nested profile 运行 `nuxshot full` 和 grim 同尺寸校验
 - [ ] Hyprland headless profile 解除 Aquamarine allocator 和 Hyprland DRM-renderer 阻塞
 - [ ] sway headless profile
 - [ ] labwc headless profile
@@ -132,9 +137,11 @@ scripts/detect-environment.sh
 - [ ] niri + Portal ScreenCast 长截图
 - [x] 隔离 session Portal ScreenCast + PipeWire remote FD probe
 - [ ] niri Portal GlobalShortcuts
-- [ ] Hyprland + ext-image-copy
+- [ ] niri `xx-hotkey-v1` bound/triggered/revoked 真实会话
+- [x] Hyprland + ext-image-copy（私有 KWin virtual parent）
 - [ ] Hyprland + wlr-screencopy
-- [ ] Hyprland + grim
+- [x] Hyprland + grim（私有 KWin virtual parent）
+- [ ] Hyprland `xx-hotkey-v1` bound/triggered 真实会话
 - [ ] GNOME Portal GlobalShortcuts
 - [ ] KDE Portal 和 KGlobalAccel 回退
 - [ ] 多显示器负坐标
@@ -157,6 +164,7 @@ scripts/detect-environment.sh
 - [x] 制品校验器避免 `pipefail` 与 `grep -q` SIGPIPE 导致的 deb/rpm/Arch 假失败
 - [x] Windows 绘制适配器使用 `mem::take` 适配带 Drop 回收句柄的 `PixelBuffer`
 - [x] Windows MSIX 脚本兼容 PowerShell `ApplicationInfo.Path` 与文件对象 `FullName`
+- [x] Windows MSIX manifest 补齐 `uap:VisualElements BackgroundColor`，通过 Windows SDK schema 校验
 - [ ] 执行目标发行版安装 smoke test
 
 ## CI 修复记录

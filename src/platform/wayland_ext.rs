@@ -50,7 +50,8 @@ struct ExtState {
     frame: Option<ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1>,
     ready: bool,
     failed: Option<String>,
-    done: bool,
+    invert_y: bool,
+    has_format: bool,
     damage: Option<Rect>,
 }
 
@@ -66,7 +67,8 @@ impl ExtState {
             frame: None,
             ready: false,
             failed: None,
-            done: false,
+            invert_y: false,
+            has_format: false,
             damage: None,
         }
     }
@@ -154,7 +156,11 @@ impl ExtState {
         }
         let mut rgba = vec![0; PixelBuffer::required_bytes(info.width, info.height)?];
         for y in 0..info.height as usize {
-            let source_y = y;
+            let source_y = if self.invert_y {
+                info.height as usize - 1 - y
+            } else {
+                y
+            };
             let source = &mmap[source_y * info.stride as usize..];
             let target = &mut rgba[y * info.width as usize * 4..];
             for x in 0..info.width as usize {
@@ -201,11 +207,10 @@ impl Dispatch<ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1, (
                     state.set_error("ext-image-copy-capture returned an empty buffer size");
                     return;
                 }
-                let stride = width.saturating_mul(4);
-                if stride < width.saturating_mul(4) {
+                let Some(stride) = width.checked_mul(4) else {
                     state.set_error("ext-image-copy-capture stride overflow");
                     return;
-                }
+                };
                 state.info = Some(BufferInfo {
                     format: state
                         .info
@@ -219,6 +224,7 @@ impl Dispatch<ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1, (
             ext_image_copy_capture_session_v1::Event::ShmFormat { format } => {
                 if let WEnum::Value(format) = format {
                     if matches!(format, WL_SHM_FORMAT_ARGB8888 | WL_SHM_FORMAT_XRGB8888) {
+                        state.has_format = true;
                         if let Some(info) = state.info.as_mut() {
                             info.format = format;
                         } else {
@@ -233,7 +239,10 @@ impl Dispatch<ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1, (
                 }
             }
             ext_image_copy_capture_session_v1::Event::Done => {
-                state.done = true;
+                if !state.has_format {
+                    state.set_error("ext-image-copy-capture requires ARGB8888 or XRGB8888 shm");
+                    return;
+                }
                 if state.failed.is_some() || state.frame.is_some() {
                     return;
                 }
@@ -303,15 +312,13 @@ impl Dispatch<ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1, ()> f
                     });
                 }
             }
-            ext_image_copy_capture_frame_v1::Event::Transform { transform } => {
-                if let WEnum::Value(transform) = transform {
-                    if u32::from(transform) != 0 {
-                        state.set_error(
-                            "ext-image-copy-capture rotated output is not yet supported by the RGBA contract",
-                        );
-                    }
-                }
-            }
+            ext_image_copy_capture_frame_v1::Event::Transform { transform } => match transform {
+                WEnum::Value(wl_output::Transform::Normal) => state.invert_y = false,
+                WEnum::Value(wl_output::Transform::Flipped180) => state.invert_y = true,
+                other => state.set_error(format!(
+                    "ext-image-copy-capture unsupported transform {other:?}"
+                )),
+            },
             ext_image_copy_capture_frame_v1::Event::Ready => {
                 state.ready = true;
                 frame.destroy();
@@ -393,14 +400,9 @@ fn capture_output(include_cursor: bool) -> Result<(PixelBuffer, Option<Rect>), P
     };
     let session = copy_manager.create_session(&source, options, &qh, ());
     let mut state = ExtState::new(shm);
-    for _ in 0..8 {
-        event_queue.roundtrip(&mut state).map_err(|error| {
-            PlatformError::Unavailable(format!("Wayland ext-image-copy dispatch failed: {error}"))
-        })?;
-        if state.ready || state.failed.is_some() {
-            break;
-        }
-    }
+    super::wayland_frame::wait(&mut event_queue, &mut state, |s| {
+        s.ready || s.failed.is_some()
+    })?;
     drop(session);
     drop(source);
     drop(source_manager);
@@ -413,7 +415,13 @@ fn capture_output(include_cursor: bool) -> Result<(PixelBuffer, Option<Rect>), P
             "ext-image-copy-capture did not return a ready frame".into(),
         ));
     }
-    Ok((state.pixels()?, state.damage))
+    let pixels = state.pixels()?;
+    if state.invert_y
+        && let Some(damage) = &mut state.damage
+    {
+        damage.y = f64::from(pixels.height) - damage.bottom();
+    }
+    Ok((pixels, state.damage))
 }
 
 pub struct ExtImageCopyCapture;

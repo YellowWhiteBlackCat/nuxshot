@@ -18,6 +18,8 @@ type HostApi = {
 };
 type OcrModel = { id: string; label: string; hint: string; installed: boolean; enabled: boolean };
 type ShortcutHealthView = {
+  detected_backend?: string;
+  registered_backend?: string | null;
   backend: string;
   state: string;
   detail: string;
@@ -113,6 +115,8 @@ host.on("shortcutHealth", (value: unknown) => {
   ) {
     shortcutHealth.set({
       backend: health.backend,
+      detected_backend: health.detected_backend,
+      registered_backend: health.registered_backend,
       state: health.state,
       detail: health.detail,
       retry_count: health.retry_count,
@@ -588,7 +592,7 @@ function App() {
         {shortcutHealth() ? (
           <View class="rounded-lg border border-[#dfe4f2] bg-[#f7f8fd] px-3 py-2">
             <Text class="text-xs font-semibold text-[#27335a]">
-              快捷键状态：{shortcutHealth()!.state} · {shortcutHealth()!.backend}
+              快捷键状态：{({ Registered: "监听中", NotStarted: "未启动", Degraded: "重连中", Disconnected: "已断开", Unsupported: "不支持" } as Record<string, string>)[shortcutHealth()!.state] ?? shortcutHealth()!.state} · {shortcutHealth()!.backend}
             </Text>
             <Text class="text-xs text-[#5b6685]">
               {shortcutHealth()!.detail}

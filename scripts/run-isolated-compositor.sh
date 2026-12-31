@@ -34,6 +34,8 @@ usage() {
                       grim/nuxshot 采样间隔，默认 100
   --benchmark-timeout-ms MS
                       PipeWire 单帧超时，默认 2000
+  --benchmark-hard-timeout-ms MS
+                      整个 benchmark 总超时，默认 120000
   -h、--help          显示帮助
 
 默认路径会创建私有 D-Bus 会话、私有 XDG 目录和独立 Wayland socket。
@@ -51,6 +53,7 @@ benchmark_provider="pipewire"
 benchmark_frames=60
 benchmark_interval_ms=100
 benchmark_timeout_ms=2000
+benchmark_hard_timeout_ms=120000
 mock_desktop_bus=0
 mock_desktop_bus_explicit=0
 hyprland_library_dir="${NUXSHOT_HYPRLAND_LIBRARY_DIR:-}"
@@ -112,6 +115,10 @@ while [[ $# -gt 0 ]]; do
             benchmark_timeout_ms="${2:?--benchmark-timeout-ms 需要值}"
             shift 2
             ;;
+        --benchmark-hard-timeout-ms)
+            benchmark_hard_timeout_ms="${2:?--benchmark-hard-timeout-ms 需要值}"
+            shift 2
+            ;;
         -h|--help)
             usage
             exit 0
@@ -155,6 +162,12 @@ esac
     echo "benchmark timeout 必须是正整数" >&2
     exit 2
 }
+[[ "$benchmark_hard_timeout_ms" =~ ^[1-9][0-9]*$ ]] || {
+    echo "benchmark hard timeout 必须是正整数" >&2
+    exit 2
+}
+benchmark_hard_timeout_seconds="$(awk -v milliseconds="$benchmark_hard_timeout_ms" \
+    'BEGIN { printf "%.3fs", milliseconds / 1000 }')"
 
 command_available() {
     command -v "$1" >/dev/null 2>&1
@@ -215,6 +228,7 @@ if [[ "$compositor" == all ]]; then
             "${binary_args[@]}" --width "$width" --height "$height" \
             --benchmark-provider "$benchmark_provider" --benchmark-frames "$benchmark_frames" \
             --benchmark-interval-ms "$benchmark_interval_ms" --benchmark-timeout-ms "$benchmark_timeout_ms" \
+            --benchmark-hard-timeout-ms "$benchmark_hard_timeout_ms" \
             "${hyprland_args[@]}" \
             "${portal_args[@]}" \
             "$([[ "$mock_desktop_bus" == 1 ]] && printf '%s' --mock-desktop-bus || printf '%s' --no-mock-desktop-bus)"
@@ -749,8 +763,17 @@ if [[ "$scenario" == benchmark || "$scenario" == all ]]; then
     else
     case "$benchmark_provider" in
         pipewire)
-            run_logged benchmark "$binary" screencast-benchmark \
-                "$benchmark_frames" "$benchmark_timeout_ms"
+            run_logged benchmark timeout --signal=TERM --kill-after=5s \
+                "$benchmark_hard_timeout_seconds" "$binary" screencast-benchmark \
+                "$benchmark_frames" "$benchmark_timeout_ms" || {
+                status=$?
+                if [[ "$status" == 124 ]]; then
+                    printf 'BLOCKED compositor=%s reason=benchmark-hard-timeout timeout_ms=%s\n' \
+                        "$compositor" "$benchmark_hard_timeout_ms"
+                    exit 77
+                fi
+                exit "$status"
+            }
             ;;
         grim|nuxshot)
             BENCHMARK_PROVIDER="$benchmark_provider" \

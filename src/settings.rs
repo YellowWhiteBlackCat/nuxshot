@@ -29,95 +29,91 @@ fn start_worker(host: &HostChannel, initial: Settings) {
     });
     let host = host.clone();
     std::thread::spawn(move || {
-        let mut provider: Option<Arc<crate::platform::linux_shortcuts::LinuxShortcuts>> = None;
-        let mut listener_started = false;
-        let mut supervisor = None;
-        let active_bindings = Arc::new(std::sync::Mutex::new(Vec::new()));
+        use crate::platform::{
+            core::{ShortcutHealth, ShortcutState},
+            sdk::ShortcutProvider,
+        };
+        let mut supervisor: Option<ShortcutSupervisor> = None;
+        let mut applied = None;
         let mut apply = |settings: &Settings| -> Result<()> {
-            if provider.is_none() {
-                provider = Some(Arc::new(connect()?));
-            }
-            let Some(provider) = provider.as_ref() else {
-                return Err(anyhow::anyhow!("快捷键 provider 未建立"));
-            };
             let bindings = shortcuts::bindings(settings)?;
-            use crate::platform::sdk::ShortcutProvider;
-            let registration = provider
-                .register_with_status(&bindings)
-                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-            *active_bindings
-                .lock()
-                .map_err(|_| anyhow::anyhow!("快捷键绑定状态锁已损坏"))? = bindings.clone();
-            if !listener_started {
-                let handle = provider
-                    .start_listener(|action| tray::launch(action.command()))
-                    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-                let backend = registration.registered_backend.clone();
-                let health_host = host.clone();
-                let reconnect_provider = Arc::clone(provider);
-                let health_provider = Arc::clone(provider);
-                let reconnect_bindings = Arc::clone(&active_bindings);
-                supervisor = Some(ShortcutSupervisor::start_with_reconnect(
-                    handle,
-                    backend,
-                    move |_retry| {
-                        let bindings = reconnect_bindings
-                            .lock()
-                            .map_err(|_| "快捷键绑定状态锁已损坏".to_owned())?
-                            .clone();
-                        let registration = reconnect_provider
-                            .register_with_status(&bindings)
-                            .map_err(|error| error.to_string())?;
-                        let listener = reconnect_provider
-                            .start_listener(|action| tray::launch(action.command()))
-                            .map_err(|error| error.to_string())?;
-                        Ok((listener, registration.registered_backend))
-                    },
-                    move |health| {
-                        let warning = if matches!(
-                            health.state,
-                            crate::platform::core::ShortcutState::Registered
-                        ) {
-                            String::new()
-                        } else {
-                            format!("全局快捷键：{}", health.detail)
-                        };
-                        let _ = health_host.send(
-                            "shortcutHealth",
-                            json!({
-                                "backend": health.backend,
-                                "detected_backend": health_provider.detected_backend(),
-                                "registered_backend": health.backend,
-                                "state": format!("{:?}", health.state),
-                                "detail": health.detail,
-                                "retry_count": health.retry_count,
-                                "warning": warning,
-                            }),
-                        );
-                    },
-                ));
-                listener_started = true;
-                if let Some(health) = supervisor.as_ref().map(ShortcutSupervisor::health) {
-                    let _ = host.send(
-                        "shortcutHealth",
-                        json!({
-                            "backend": health.backend,
-                            "detected_backend": registration.detected_backend,
-                            "registered_backend": health.backend,
-                            "state": format!("{:?}", health.state),
-                            "detail": health.detail,
-                            "retry_count": health.retry_count,
-                            "warning": "",
-                        }),
-                    );
-                }
+            if applied.as_ref() == Some(&bindings)
+                && supervisor
+                    .as_ref()
+                    .is_some_and(|s| s.health().state == ShortcutState::Registered)
+            {
+                return Ok(());
             }
+            // Stop the previous generation before closing/replacing its session.
+            drop(supervisor.take());
+            applied = None;
+            if bindings.iter().all(|b| b.accelerator.is_empty()) {
+                let mut health = ShortcutHealth::not_started("disabled");
+                health.detail = "已关闭所有全局快捷键".into();
+                let _ = host.send("shortcutHealth", json!(health));
+                return Ok(());
+            }
+            let provider = Arc::new(connect()?);
+            let listener = provider
+                .listen(&bindings, |action| tray::launch(action.command()))
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            let health_host = host.clone();
+            let health_provider = Arc::clone(&provider);
+            let report_health = move |health: ShortcutHealth| {
+                let registered = health.state == ShortcutState::Registered;
+                let detail = if registered {
+                    health_provider
+                        .listener_diagnostic()
+                        .unwrap_or(health.detail)
+                } else {
+                    health.detail
+                };
+                let warning = if registered {
+                    String::new()
+                } else {
+                    format!("全局快捷键：{detail}")
+                };
+                let _ = health_host.send(
+                    "shortcutHealth",
+                    json!({
+                        "backend": health.backend,
+                        "detected_backend": health_provider.detected_backend(),
+                        "registered_backend": registered.then_some(&health.backend),
+                        "state": health.state,
+                        "detail": detail,
+                        "retry_count": health.retry_count,
+                        "warning": warning,
+                    }),
+                );
+            };
+            let backend = provider.id().to_owned();
+            report_health(ShortcutHealth::registered(&backend));
+            let retry_bindings = bindings.clone();
+            supervisor = Some(ShortcutSupervisor::start_with_reconnect(
+                listener,
+                backend,
+                move |_| {
+                    let handle = provider
+                        .listen(&retry_bindings, |action| tray::launch(action.command()))
+                        .map_err(|error| error.to_string())?;
+                    Ok((handle, provider.id().to_owned()))
+                },
+                report_health,
+            )?);
+            applied = Some(bindings);
             Ok(())
         };
         let mut report = |settings: &Settings| match apply(settings) {
             Ok(()) => String::new(),
             Err(error) => {
                 eprintln!("NuxShot: {error:#}");
+                let _ = host.send(
+                    "shortcutHealth",
+                    json!(ShortcutHealth::disconnected(
+                        "unavailable",
+                        error.to_string()
+                    )),
+                );
                 format!("全局快捷键：{error}")
             }
         };

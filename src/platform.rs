@@ -23,6 +23,12 @@ pub mod wayland_direct;
 #[cfg(target_os = "linux")]
 #[path = "platform/wayland_ext.rs"]
 pub mod wayland_ext;
+#[cfg(target_os = "linux")]
+#[path = "platform/wayland_frame.rs"]
+mod wayland_frame;
+#[cfg(target_os = "linux")]
+#[path = "platform/wayland_hotkey.rs"]
+pub mod wayland_hotkey;
 
 #[cfg(target_os = "linux")]
 #[path = "platform/linux.rs"]

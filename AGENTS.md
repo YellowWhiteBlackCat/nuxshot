@@ -28,6 +28,7 @@ NuxShot 是跨平台截图、标注、OCR、条码识别和贴图工具。
 - `scripts/run-isolated-compositor.sh --scenario screencast --portal-backend-root PATH` 是真实 xdg-desktop-portal-wlr、私有 PipeWire 和 raw frame 验收入口。PATH 指向解包后的后端根目录，不能指向宿主 portal session。
 - `scripts/record-acceptance-environment.sh` 生成带版本、commit、桌面和工具链的验收清单。
 - `scripts/benchmark-capture.sh` 是截图性能验收入口，默认使用真实 Portal/PipeWire 路径，不使用 D-Bus mock。
+- benchmark 入口同时设置单帧 timeout 和总 timeout。Portal/PipeWire 阶段错误必须保留在 stderr，超时结果只能标记为 `BLOCKED` 或诊断数据。
 - `scripts/guard-ci-contract.sh` 守护 CI 目标矩阵、制品矩阵、Rust 版本和发布权限。
 - 目录内的 `AGENTS.md` 只补充该目录的局部规则，不能重复根目录内容。
 
@@ -76,7 +77,7 @@ scripts/run-isolated-compositor.sh --compositor all --scenario all
 
 - 项目工具链固定为 Rust `1.101.0`，源码使用 Rust `2024` edition。
 - 直接依赖使用当前稳定版本，受到上游兼容约束时记录原因。
-- 系统协议优先使用成熟的官方或社区 Rust 封装。当前 Linux 直接使用 `cairo-rs 0.22.11`、`gdk4-x11 0.11.5`、`gtk4-layer-shell 0.9.0`、`pipewire 0.10.1`、`wayland-client 0.31.15`、`wayland-protocols 0.32.13`（staging `ext-image-copy-capture-v1`）、`wayland-protocols-wlr 0.3.12`、`x11rb 0.14.0` 和 `zbus 6.11.0`。通用依赖已提升到 `anyhow 1.0.105`、`serde 1.0.230`、`serde_json 1.0.157`、`tempfile 3.27.0`、`image 0.25.10`、`reqwest 0.13.6`、`sha2 0.11.3` 和 `base64 0.23.1`。新增原始 C FFI 必须写出缺少等价封装的理由，并建立替换 TODO。
+- 系统协议优先使用成熟的官方或社区 Rust 封装。当前 Linux 直接使用 `cairo-rs 0.22.11`、`gdk4-x11 0.11.5`、`gtk4-layer-shell 0.9.0`、`pipewire 0.10.1`、`wayland-client 0.31.15`、`wayland-protocols 0.32.13`（staging `ext-image-copy-capture-v1`）、`wayland-protocols-wlr 0.3.12`、`x11rb 0.14.0` 和 `zbus 6.11.1`。通用依赖已提升到 `anyhow 1.0.105`、`serde 1.0.230`、`serde_json 1.0.158`、`tempfile 3.27.0`、`image 0.25.10`、`reqwest 0.13.6`、`sha2 0.11.3` 和 `base64 0.23.1`。新增原始 C FFI 必须写出缺少等价封装的理由，并建立替换 TODO。
 - `Cargo.lock` 必须提交。
 - 依赖升级必须运行 `cargo update`、`cargo check --locked` 和相关测试。
 - 跨大版本升级必须完成 API 迁移，不能通过回退版本掩盖编译问题。

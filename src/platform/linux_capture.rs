@@ -24,6 +24,7 @@ pub struct WaylandProtocolCaps {
     pub ext_image_copy_capture: bool,
     pub wlr_screencopy: bool,
     pub outputs: bool,
+    pub hotkeys: bool,
 }
 
 impl WaylandProtocolCaps {
@@ -47,15 +48,26 @@ pub fn detect_wayland_protocols() -> WaylandProtocolCaps {
     let Ok((globals, _event_queue)) = registry_queue_init::<ProtocolProbe>(&connection) else {
         return WaylandProtocolCaps::default();
     };
-    globals.contents().with_list(|items| WaylandProtocolCaps {
-        ext_image_copy_capture: items
-            .iter()
-            .any(|item| item.interface == "ext-image-copy-capture-manager-v1"),
-        wlr_screencopy: items
-            .iter()
-            .any(|item| item.interface == "zwlr-screencopy-manager-v1"),
-        outputs: items.iter().any(|item| item.interface == "wl_output"),
-    })
+    globals
+        .contents()
+        .with_list(|items| registry_caps(items.iter().map(|item| item.interface.as_str())))
+}
+
+fn registry_caps<'a>(interfaces: impl Iterator<Item = &'a str>) -> WaylandProtocolCaps {
+    let mut caps = WaylandProtocolCaps::default();
+    let mut source = false;
+    for name in interfaces {
+        match name {
+            "ext_output_image_capture_source_manager_v1" => source = true,
+            "ext_image_copy_capture_manager_v1" => caps.ext_image_copy_capture = true,
+            "zwlr_screencopy_manager_v1" => caps.wlr_screencopy = true,
+            "wl_output" => caps.outputs = true,
+            "xx_hotkey_manager_v1" => caps.hotkeys = true,
+            _ => {}
+        }
+    }
+    caps.ext_image_copy_capture &= source;
+    caps
 }
 
 struct ProtocolProbe;
@@ -259,11 +271,25 @@ mod tests {
             ext_image_copy_capture: true,
             wlr_screencopy: false,
             outputs: true,
+            hotkeys: false,
         };
         assert!(caps.can_capture());
         assert!(caps.backend_caps().contains(BackendCaps::CUSTOM_OVERLAY));
     }
 
+    #[test]
+    fn wire_names_require_both_ext_managers() {
+        let mut names = vec![
+            "wl_output",
+            "ext_image_copy_capture_manager_v1",
+            "zwlr_screencopy_manager_v1",
+            "xx_hotkey_manager_v1",
+        ];
+        let caps = registry_caps(names.iter().copied());
+        assert!(caps.hotkeys && caps.wlr_screencopy && !caps.ext_image_copy_capture);
+        names.push("ext_output_image_capture_source_manager_v1");
+        assert!(registry_caps(names.into_iter()).ext_image_copy_capture);
+    }
     #[test]
     fn empty_registry_caps_use_portal_fallback() {
         assert!(!WaylandProtocolCaps::default().can_capture());

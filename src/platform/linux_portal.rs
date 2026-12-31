@@ -215,9 +215,24 @@ pub struct PortalStreamDescriptor {
 pub struct PortalPipeWireConnection {
     pub session: OwnedObjectPath,
     pub streams: Vec<PortalStreamDescriptor>,
-    active_streams: HashMap<u32, PipeWireStreamCapture>,
+    active_streams: HashMap<u32, ActivePipeWireStream>,
     node_snapshot: Vec<PipeWireNode>,
     connection: PipeWireConnection,
+}
+
+struct ActivePipeWireStream {
+    capture: PipeWireStreamCapture,
+    position: (i32, i32),
+    size: (u32, u32),
+    scale_milli: u32,
+}
+
+impl ActivePipeWireStream {
+    fn matches(&self, descriptor: &PortalStreamDescriptor) -> bool {
+        self.position == descriptor.position
+            && self.size == descriptor.size
+            && self.scale_milli == super::pipewire::scale_to_milli(descriptor.scale)
+    }
 }
 
 #[allow(dead_code)]
@@ -263,7 +278,13 @@ impl PortalPipeWireConnection {
         descriptors
             .iter()
             .map(|descriptor| {
-                if !self.active_streams.contains_key(&descriptor.node_id) {
+                let rebuild = self
+                    .active_streams
+                    .get(&descriptor.node_id)
+                    .map(|stream| !stream.matches(descriptor))
+                    .unwrap_or(true);
+                if rebuild {
+                    self.active_streams.remove(&descriptor.node_id);
                     let node = match select_stream_node(&self.node_snapshot, descriptor) {
                         Ok(node) => node,
                         Err(_) => {
@@ -275,22 +296,34 @@ impl PortalPipeWireConnection {
                             select_stream_node(&self.node_snapshot, descriptor)?
                         }
                     };
-                    self.active_streams.remove(&descriptor.node_id);
                     let stream = self.connection.open_stream(
                         node,
                         descriptor.position,
                         descriptor.size,
                         descriptor.scale,
                     )?;
-                    self.active_streams.insert(descriptor.node_id, stream);
+                    self.active_streams.insert(
+                        descriptor.node_id,
+                        ActivePipeWireStream {
+                            capture: stream,
+                            position: descriptor.position,
+                            size: descriptor.size,
+                            scale_milli: super::pipewire::scale_to_milli(descriptor.scale),
+                        },
+                    );
                 }
-                let mut frame = self
-                    .active_streams
-                    .get(&descriptor.node_id)
-                    .ok_or(PlatformError::Unavailable(
+                let active = self.active_streams.get_mut(&descriptor.node_id).ok_or(
+                    PlatformError::Unavailable(
                         "PipeWire stream cache lost its active stream".into(),
-                    ))?
-                    .next_frame(timeout)?;
+                    ),
+                )?;
+                let mut frame = match active.capture.next_frame(timeout) {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        self.active_streams.remove(&descriptor.node_id);
+                        return Err(error);
+                    }
+                };
                 frame.source_type = descriptor.source_type;
                 frame.source_id = descriptor.source_id;
                 frame.mapping_id = descriptor.mapping_id.clone();
@@ -359,7 +392,7 @@ fn compose_pipewire_frames_with_pool(
     let mut placements = Vec::with_capacity(frames.len());
     let mut width = 0_u32;
     let mut height = 0_u32;
-    for frame in &frames {
+    for frame in frames {
         let x = ((f64::from(frame.position.0) - min_x) * scale)
             .round()
             .max(0.);
@@ -373,7 +406,11 @@ fn compose_pipewire_frames_with_pool(
         }
         let x = x as u32;
         let y = y as u32;
-        let pixels = rescale_pipewire_pixels(frame, scale, pool)?;
+        let pixels = if frame.scale_milli == super::pipewire::scale_to_milli(scale) {
+            frame.pixels
+        } else {
+            rescale_pipewire_pixels(&frame, scale, pool)?
+        };
         let right = x
             .checked_add(pixels.width)
             .ok_or(PlatformError::InvalidData(
@@ -393,6 +430,9 @@ fn compose_pipewire_frames_with_pool(
         "PipeWire composed stride overflows",
     ))?;
     let mut composed = pool.acquire(width, height)?;
+    // resize() preserves previously written bytes when recycling allocations.
+    // Gaps in a non-rectangular desktop must never expose an old capture.
+    composed.rgba.fill(0);
     for (pixels, x, y) in placements {
         let source_stride = pixels.stride as usize;
         let target_stride = row_bytes as usize;
@@ -443,11 +483,16 @@ fn rescale_pipewire_pixels(
     let height = height as u32;
     let mut pixels = pool.acquire(width, height)?;
     for y in 0..height {
-        let source_y = ((f64::from(y) / ratio).floor() as u32).min(frame.pixels.height - 1);
+        // Map the rounded destination extent onto the full source extent.
+        let source_y = (u64::from(y) * u64::from(frame.pixels.height) / u64::from(height))
+            .min(u64::from(frame.pixels.height - 1)) as u32;
+        let source_row = (u64::from(source_y) * u64::from(frame.pixels.stride)) as usize;
+        let target_row = (u64::from(y) * u64::from(width) * 4) as usize;
         for x in 0..width {
-            let source_x = ((f64::from(x) / ratio).floor() as u32).min(frame.pixels.width - 1);
-            let source = (source_y * frame.pixels.stride + source_x * 4) as usize;
-            let target = (y * width * 4 + x * 4) as usize;
+            let source_x = (u64::from(x) * u64::from(frame.pixels.width) / u64::from(width))
+                .min(u64::from(frame.pixels.width - 1)) as u32;
+            let source = source_row + source_x as usize * 4;
+            let target = target_row + x as usize * 4;
             pixels.rgba[target..target + 4].copy_from_slice(&frame.pixels.rgba[source..source + 4]);
         }
     }
@@ -1205,6 +1250,54 @@ mod tests {
         assert_eq!(frame.pixels.height, 1);
         assert_eq!(frame.origin, Point { x: -1., y: 0. });
         assert_eq!(frame.pixels.rgba, [255, 0, 0, 255, 0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn pooled_desktop_clears_uncovered_gaps() {
+        let mut pool = PixelBufferPool::new(1);
+        let mut previous = pool.acquire(3, 1).unwrap();
+        previous.rgba.fill(222);
+        drop(previous);
+        let frame = compose_pipewire_frames_with_pool(
+            vec![
+                test_pipewire_frame((-1, 0), [1; 4], 1000),
+                test_pipewire_frame((1, 0), [2; 4], 1000),
+            ],
+            &mut pool,
+        )
+        .unwrap();
+        assert_eq!(&frame.pixels.rgba[4..8], &[0; 4]);
+    }
+
+    #[test]
+    fn mixed_dpi_rescale_uses_nearest_neighbor_without_float_pixel_mapping() {
+        let frame = PipeWireFrame {
+            pixels: PixelBuffer::new(
+                2,
+                2,
+                vec![1, 0, 0, 255, 2, 0, 0, 255, 3, 0, 0, 255, 4, 0, 0, 255],
+            )
+            .unwrap(),
+            format: super::super::pipewire::PipeWireVideoFormat::Rgba,
+            source_stride: 8,
+            modifier: 0,
+            node_id: 1,
+            position: (0, 0),
+            logical_size: (2, 2),
+            scale_milli: 1000,
+            captured_at_ns: 0,
+            source_type: None,
+            source_id: None,
+            mapping_id: None,
+            restore_token: None,
+        };
+        let mut pool = PixelBufferPool::new(1);
+        let scaled = rescale_pipewire_pixels(&frame, 2., &mut pool).unwrap();
+        assert_eq!((scaled.width, scaled.height), (4, 4));
+        assert_eq!(scaled.rgba[0], 1);
+        assert_eq!(scaled.rgba[4 * 3], 2);
+        assert_eq!(scaled.rgba[(2 * 4) * 4], 3);
+        assert_eq!(scaled.rgba[(3 * 4 + 3) * 4], 4);
     }
 
     #[test]

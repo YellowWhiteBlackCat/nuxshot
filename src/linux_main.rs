@@ -435,13 +435,20 @@ fn screencast_benchmark(
         .clamp(1, 60_000);
     let connection =
         zbus::block_on(zbus::Connection::session()).context("无法连接 session D-Bus")?;
+    eprintln!("NuxShot benchmark stage=connect-portal");
     let portal = platform::linux_portal::PortalScreenCast::connect(connection)
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     let mut session = platform::linux_portal::PortalPipeWireSession::new(portal);
     let mut samples = Vec::with_capacity(frames);
     let mut stream_counts = Vec::with_capacity(frames);
     let started = std::time::Instant::now();
-    for _ in 0..frames {
+    for index in 0..frames {
+        eprintln!(
+            "NuxShot benchmark stage=capture sample={}/{} timeout_ms={}",
+            index + 1,
+            frames,
+            timeout_ms
+        );
         let sample_started = std::time::Instant::now();
         let captured = session
             .capture_frames(Duration::from_millis(timeout_ms))
@@ -449,6 +456,7 @@ fn screencast_benchmark(
         stream_counts.push(captured.len());
         samples.push(sample_started.elapsed().as_secs_f64() * 1000.);
     }
+    eprintln!("NuxShot benchmark stage=close");
     session
         .close()
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
@@ -626,12 +634,44 @@ fn run() -> Result<()> {
 pub fn start() {
     if let Err(e) = run() {
         eprintln!("NuxShot: {e:#}");
-        if !matches!(
-            env::args_os().nth(1).as_deref().and_then(|s| s.to_str()),
-            Some("ocr" | "qr")
-        ) {
+        if should_notify_cli_error(env::args_os().nth(1).as_deref().and_then(|s| s.to_str())) {
             output::notify(&format!("{e:#}"));
         }
         std::process::exit(1)
+    }
+}
+
+fn should_notify_cli_error(command: Option<&str>) -> bool {
+    !matches!(
+        command,
+        Some(
+            "ocr"
+                | "qr"
+                | "diagnose"
+                | "screencast-probe"
+                | "screencast-benchmark"
+                | "shortcut-snippet"
+        )
+    )
+}
+
+#[cfg(test)]
+mod cli_error_tests {
+    use super::should_notify_cli_error;
+
+    #[test]
+    fn diagnostics_fail_without_starting_desktop_feedback() {
+        for command in [
+            "ocr",
+            "qr",
+            "diagnose",
+            "screencast-probe",
+            "screencast-benchmark",
+            "shortcut-snippet",
+        ] {
+            assert!(!should_notify_cli_error(Some(command)));
+        }
+        assert!(should_notify_cli_error(Some("capture")));
+        assert!(should_notify_cli_error(None));
     }
 }

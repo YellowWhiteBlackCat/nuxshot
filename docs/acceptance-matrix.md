@@ -58,7 +58,7 @@ level: isolated-verified
 evidence: logs/weston-protocols.txt
 ```
 
-当前工作基线记录于 2026 年 12 月 29 日。
+当前工作基线记录于 2026 年 12 月 31 日。
 
 | 项目 | 当前值 |
 | --- | --- |
@@ -101,8 +101,8 @@ evidence: logs/weston-protocols.txt
 | X11 generic | X11 | X11Capture | `execute_stable` + X11 | X11/KGlobalAccel | Notifications + sound adapter | contract-verified |
 | GNOME Mutter Wayland | Wayland | Portal、PipeWire、future direct | Portal ScreenCast | Portal GlobalShortcuts | Notifications + sound adapter | planned session |
 | KDE Plasma Wayland | Wayland | KWin enhancement、Portal | KWin stable area | Portal -> KGlobalAccel | Notifications + sound adapter | contract-verified |
-| niri | Wayland | ext-image-copy、wlr-screencopy、grim bridge、Portal、Portal ScreenCast + PipeWire | ext-image-copy/wlr/direct/PipeWire raw stream，滚动拼接待验收 | Portal、future niri bridge | Notifications daemon + sound adapter | Portal raw-frame session verified，ext-image-copy 待 session |
-| Hyprland | Wayland | grim、wlr-screencopy、future direct | grim/direct/PipeWire | Portal、future Hyprland bridge | Notifications daemon + sound adapter | isolated BLOCKED |
+| niri | Wayland | ext-image-copy、wlr-screencopy、grim bridge、Portal、Portal ScreenCast + PipeWire | ext-image-copy/wlr/direct/PipeWire raw stream，滚动拼接待验收 | Portal、future niri bridge | Notifications daemon + sound adapter | isolated capture verified，Portal raw-frame session verified |
+| Hyprland | Wayland | ext-image-copy、wlr-screencopy、grim bridge、Portal、Portal ScreenCast + PipeWire | grim/direct/PipeWire | Portal、future Hyprland bridge | Notifications daemon + sound adapter | isolated capture verified through KWin virtual parent，direct Aquamarine headless blocked |
 | sway | Wayland | grim/wlr-screencopy | grim/direct | Portal/config bridge | Notifications daemon + sound adapter | tool unavailable |
 | labwc | Wayland | grim/wlr-screencopy | grim/direct | Portal/config bridge | Notifications daemon + sound adapter | tool unavailable |
 
@@ -153,7 +153,7 @@ Windows ARM64 OCR runtime 仍然需要单独验收。OCR 能力缺失不能影�
 | Raw Wayland frame | 已实现 wlroots shm path | 进程内 Rust provider 覆盖单显示器桌面、显示器和区域，失败时回退 grim/KWin/Portal |
 | PipeWire stream | 已实现代码契约，真实 session 待验收 | stream node selection、raw format negotiation、buffer dequeue、RGBA conversion、multi-display compose、health 和 recovery 已有 Rust 实现 |
 | niri nested protocol | 已验证 | `zwlr_screencopy-manager-v1` 在隔离 niri 出现 |
-| niri full capture | 已实现 direct provider candidate | 受 Rust 完整构建和应用层 session 验证影响，失败时回退 grim/KWin/Portal |
+| niri full capture | isolated-verified | 私有 Weston → niri nested session 中，NuxShot 选择 `linux-wayland/ext-image-copy-capture/desktop`，与 grim 均输出 `1280x800` |
 | niri long screenshot | 未完成 | 需要真实滚动 fixture 和 30 秒连续采样 |
 
 结论：算法和 provider 稳定性有提升，割裂问题不能写成彻底解决。当前最可能的剩余风险
@@ -168,12 +168,31 @@ Windows ARM64 OCR runtime 仍然需要单独验收。OCR 能力缺失不能影�
 | Registration backend report | `ShortcutRegistration` separates detected and registered backend, including Portal→KGlobalAccel fallback | contract-verified |
 | listener health | Registered、Degraded、Disconnected | contract-verified |
 | rebind | Portal session 重建和 bindings 重新注册 | source-level verified |
+| Wayland native hotkey | `xx-hotkey-v1` manager、key trigger、bound/denied、triggered、revoked | code implemented，真实 niri/Hyprland session 待验收 |
 | compositor bridge | `nuxshot shortcut-snippet niri|hyprland` | contract-verified |
 | UI | backend、状态、detail、retry count | TypeScript verified |
 | Activated event | mock signal 已验证 | D-Bus contract verified |
-| niri real session | 尚未完成 | session required |
+| niri real session | Portal/`xx-hotkey-v1` 代码路径已扩展，真实 session 尚未完成 | session required，需记录实际注册后端和 Activated 事件 |
 
 结论：快捷键的底层架构和失败恢复已经扩展，niri 真实桌面快捷键还不能标记为彻底解决。
+
+## Hyprland 隔离会话闭环
+
+| 路径 | 当前状态 | 证据和边界 |
+| --- | --- | --- |
+| Aquamarine 直接 headless | `BLOCKED` | Hyprland 0.57.2 在当前 Aquamarine 0.16.0 下仍要求 DRM render node，不能伪造为通过 |
+| 私有 KWin virtual parent | `isolated-verified` | NuxShot 选择 `linux-wayland/ext-image-copy-capture/desktop`，与 grim 均输出 `1280x720`，无宿主合成器参与 |
+| Hyprland raw Portal/PipeWire | `implemented`，待真实 session | 代码路径与 node、format、buffer、恢复契约已完成，仍需可用 Portal backend 的 Hyprland runner |
+| Hyprland 全局快捷键 | `implemented`，待真实 session | Portal → `xx-hotkey-v1` → KDE 适配器链已接入，必须记录 bound/triggered/revoked 事件 |
+
+隔离验证命令如下。每次运行必须使用该命令生成新的 manifest 和日志，不能把当前宿主桌面当作证据。
+
+```bash
+scripts/run-isolated-compositor.sh \
+  --compositor niri --scenario capture --binary PATH --mock-desktop-bus
+scripts/run-isolated-compositor.sh \
+  --compositor hyprland --scenario capture --binary PATH --mock-desktop-bus
+```
 
 ## PipeWire 验收矩阵
 
@@ -192,7 +211,7 @@ Windows ARM64 OCR runtime 仍然需要单独验收。OCR 能力缺失不能影�
 | geometry mapping | 真实 niri session 通过 | 真实 stream position、size、scale、modifier、timestamp 和 source metadata 进入 frame contract |
 | restore token | 已实现代码，真实 session 待验收 | 保存 token，重建时重放，失效后重新 CreateSession |
 | disconnect recovery | 已实现代码，真实 session 待验收 | core/stream health、bounded retry、重新枚举 node 和重新协商格式 |
-| multi-display and hotplug | 已实现代码，真实 session 待验收 | 多 stream、负坐标和混合 DPI compose，node remove 后走重建路径 |
+| multi-display and hotplug | 已实现代码，真实 session 待验收 | 多 stream、负坐标和混合 DPI compose，缓存 stream 绑定 position/size/scale，几何变化重建，node remove 后走 session 重建路径 |
 | long screenshot | 代码已优化，真实性能未验收 | worker 复用 Portal session、restricted core 和按 node 缓存的 stream，health 记录 frame/dequeue/copy counters。30 秒连续采样、拼接、P50/P95、峰值 RSS 和 copy count 尚无真实 PipeWire 证据 |
 
 当前结论分成代码和证据两层。代码已经覆盖 node enumeration、format negotiation、buffer dequeue、raw frame mapping、转换、metadata、restore token 和恢复。真实 raw frame 仍必须在可用 Portal remote 上完成 session verification。隔离 mock 只验证 FD 接收和所有权转移，不能把 `remote-fd-received` 写成 `raw-frame-verified`。
@@ -270,6 +289,48 @@ scripts/benchmark-capture.sh \
 
 ## 最近一次性能基线
 
+## 2026-12-31 隔离 capture 证据
+
+以下结果来自本次工作树的 release binary。每次 profile 使用私有 Wayland socket、私有 D-Bus、私有 XDG 目录和独立进程组，结束后由脚本清理。它们属于 `isolated-verified`，不等同于宿主桌面 `session-verified`。
+
+### niri
+
+```text
+command: scripts/run-isolated-compositor.sh --compositor niri --scenario capture --binary <release-binary> --mock-desktop-bus
+profile: private Weston -> niri nested
+backend: linux-wayland/ext-image-copy-capture/desktop
+nuxshot: 1280x800
+grim: 1280x800
+result: PASS
+level: isolated-verified
+```
+
+### Hyprland
+
+```text
+command: scripts/run-isolated-compositor.sh --compositor hyprland --scenario capture --binary <release-binary> --mock-desktop-bus
+profile: private KWin virtual parent -> Hyprland 0.57.2
+backend: linux-wayland/ext-image-copy-capture/desktop
+nuxshot: 1280x720, scale=2
+grim: 1280x720
+result: PASS
+level: isolated-verified
+boundary: direct Aquamarine headless remains BLOCKED because the renderer requires a DRM render node
+```
+
+### Local verification
+
+```text
+rust: cargo check --locked --offline
+tests: cargo test --locked --offline -j 6, 77 passed
+guards: guard-pipewire-contract.sh, guard-ci-contract.sh
+desktop bus: test-desktop-bus.sh
+ui: TypeScript tsc --noEmit
+result: PASS
+```
+
+The real PipeWire benchmark was deliberately not promoted to `performance-verified`. On this host the 1-minute load average was 42.87 with 16 logical CPUs, and a one-frame retry was refused by the isolated Portal with `CreateSession response code 2`. The benchmark now reports `connect-portal` and per-sample stages, applies an independent hard timeout, preserves stderr, and returns `BLOCKED` with cleanup. This is a diagnostic improvement and a truthful acceptance boundary. A clean runner must provide a working `xdg-desktop-portal-wlr` selection path and uncontended CPU load before performance can be promoted.
+
 2026 年 12 月 29 日在私有 niri nested profile、1280×800 输出中运行了 5 次 grim 文件路径基线。
 
 ```text
@@ -323,10 +384,11 @@ level: session-verified for raw-frame capture
 - niri 真实通知 session
 - niri 真实长截图
 - niri 真实快捷键 session
-- Wayland 进程内 raw frame
-- PipeWire stream
-- Hyprland headless session
+- niri/Hyprland 真实桌面快捷键 bound/triggered/revoked session
+- niri/Hyprland 真实滚动长截图 session
+- PipeWire 多显示器 hotplug 和长截图性能门槛
+- Hyprland 直接 Aquamarine headless session
 - Windows/macOS 原生 runner 验收
-- 完整 Rust build-verified
+- Windows/macOS 原生 runner build-verified 与 release-verified
 
 这份矩阵以 `docs/todo.md` 为执行队列，以每次生成的 acceptance manifest 和证据文件为事实依据。

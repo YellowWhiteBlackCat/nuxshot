@@ -718,30 +718,10 @@ impl CaptureService {
         if !self.grant.allows(capability) {
             return Err(PlatformError::PermissionDenied(capability));
         }
-        let mut providers = std::iter::once(&self.provider).chain(self.fallbacks.iter());
-        let mut last = PlatformError::Unsupported("capture target");
-        let mut attempts = Vec::new();
-        while let Some(provider) = providers.next() {
-            match provider.capture(request.clone()) {
-                Ok(frame) => return Ok(frame),
-                Err(PlatformError::Unsupported(detail)) => {
-                    attempts.push(ProviderAttempt::unsupported(provider.id(), detail));
-                }
-                Err(error @ PlatformError::Unavailable(_)) => {
-                    attempts.push(ProviderAttempt::unavailable(provider.id(), &error));
-                    last = error;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        Err(with_provider_attempts(
-            "截图 provider 链失败",
-            last,
-            &attempts,
-        ))
+        let mut selected = None;
+        self.capture_stable(request, &mut selected)
     }
 
-    #[cfg(target_os = "linux")]
     pub fn capture_displays(
         &self,
         displays: &[DisplayInfo],
@@ -813,6 +793,14 @@ impl CaptureService {
             include_cursor: false,
             include_decoration: true,
         };
+        self.capture_stable(request, selected)
+    }
+
+    fn capture_stable(
+        &self,
+        request: CaptureRequest,
+        selected: &mut Option<usize>,
+    ) -> Result<CapturedFrame, PlatformError> {
         if let Some(index) = *selected {
             let provider = if index == 0 {
                 &self.provider
@@ -834,6 +822,25 @@ impl CaptureService {
         for (index, provider) in providers.by_ref().enumerate() {
             match provider.capture(request.clone()) {
                 Ok(frame) => {
+                    for attempt in &attempts {
+                        let attempt: &ProviderAttempt = attempt;
+                        eprintln!(
+                            "NuxShot: {} {} {} → {}",
+                            attempt.provider, attempt.result, attempt.detail, frame.source
+                        );
+                    }
+                    #[cfg(target_os = "linux")]
+                    crate::capture::profile_capture(
+                        &frame.source,
+                        format_args!(
+                            "selected={} pixels={}x{} scale={} damage={:?}",
+                            provider.id(),
+                            frame.pixels.width,
+                            frame.pixels.height,
+                            frame.scale,
+                            frame.damage
+                        ),
+                    );
                     *selected = Some(index);
                     return Ok(frame);
                 }

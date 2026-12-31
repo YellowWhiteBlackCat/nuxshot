@@ -253,4 +253,4 @@ scripts/test-desktop-bus.sh
 
 每个 profile 设置私有 XDG 环境后直接启动 `dbus-daemon --session --nofork`。显式覆盖 D-Bus、PipeWire、PulseAudio 地址，清除继承的 Wayland、X11、合成器 IPC 变量，并将 libseat 指到私有空 socket。使用 `SO_PEERCRED` 校验子合成器 PID，禁止误选父级的 restricted socket。独立 capture 缺协议时返回 77，成功时核对 grim 和应用 PNG 尺寸。
 
-Hyprland 优先使用 `kwin_wayland --virtual` 作为私有父级。系统 Weston 的 xdg_wm_base v5 低于当前 Aquamarine 请求的 v6，嵌套 niri 的 linux-dmabuf v3 低于请求的 v4。私有 KWin 路径已通过协议探测，应用截图和快捷键单独验收。
+Hyprland 优先使用 `kwin_wayland --virtual` 作为私有父级。系统 Weston 的 xdg_wm_base v5 低于当前 Aquamarine 请求的 v6，嵌套 niri 的 linux-dmabuf v3 低于请求的 v4。私有 KWin 路径已通过协议探测和应用截图验收。快捷键绑定和触发仍需独立的 `xx-hotkey-v1` 会话证据，不能从 capture 结果推断。

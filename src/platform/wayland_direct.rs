@@ -316,14 +316,7 @@ fn capture_output(
         ),
         None => manager.capture_output(i32::from(include_cursor), &output, &qh, ()),
     };
-    for _ in 0..3 {
-        event_queue.roundtrip(&mut state).map_err(|error| {
-            PlatformError::Unavailable(format!("Wayland screencopy dispatch failed: {error}"))
-        })?;
-        if state.ready || state.failed {
-            break;
-        }
-    }
+    super::wayland_frame::wait(&mut event_queue, &mut state, |s| s.ready || s.failed)?;
     if let Some(error) = state.error {
         return Err(PlatformError::Unavailable(error));
     }

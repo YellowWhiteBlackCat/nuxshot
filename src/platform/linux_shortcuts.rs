@@ -1,12 +1,18 @@
-//! KDE global shortcut adapter.
+//! Capability-ordered Linux shortcut registration and listener ownership.
 
 use super::{
     core::{PlatformError, ShortcutBinding, ShortcutRegistration},
     sdk::ShortcutProvider,
+    shortcut_supervisor::ShortcutListener,
+    wayland_hotkey::WaylandHotkeys,
 };
 use crate::shortcuts::ShortcutAction;
 use futures_util::StreamExt;
-use std::{collections::HashMap, num::NonZeroUsize, sync::Mutex};
+use std::{
+    collections::HashMap,
+    num::NonZeroUsize,
+    sync::{Arc, Mutex},
+};
 use zbus::message::Type;
 use zbus::{Connection, MatchRule, MessageStream, OwnedObjectPath, OwnedVariant, Proxy, Str};
 
@@ -202,60 +208,170 @@ impl PortalGlobalShortcuts {
             .collect::<Vec<_>>()
             .join("+")
     }
+}
+type ActionHandler = Arc<dyn Fn(ShortcutAction) + Send + Sync>;
 
-    pub fn start_listener(
-        &self,
-        mut on_action: impl FnMut(ShortcutAction) + Send + 'static,
-    ) -> Result<std::thread::JoinHandle<()>, PlatformError> {
+trait Adapter: ShortcutProvider {
+    fn listen(&self, callback: ActionHandler) -> Result<ShortcutListener, PlatformError>;
+}
+
+impl Adapter for PortalGlobalShortcuts {
+    fn listen(&self, callback: ActionHandler) -> Result<ShortcutListener, PlatformError> {
         let session = self
             .session
             .lock()
-            .map_err(|_| PlatformError::Unavailable("快捷键会话锁已损坏".into()))?
+            .map_err(|_| lock_error())?
             .clone()
-            .ok_or(PlatformError::Unavailable("快捷键会话尚未建立".into()))?;
-        let connection = self.connection.clone();
-        std::thread::Builder::new()
-            .name("nuxshot-portal-shortcuts".into())
-            .spawn(move || {
-                let result = zbus::block_on(async move {
-                    let rule = MatchRule::builder()
+            .ok_or(PlatformError::Unavailable(
+                "Portal 快捷键会话尚未建立".into(),
+            ))?;
+        bus_listener(&self.connection, Some(session), callback)
+    }
+}
+
+impl Adapter for WaylandHotkeys {
+    fn listen(&self, callback: ActionHandler) -> Result<ShortcutListener, PlatformError> {
+        self.start_listener(move |action| callback(action))
+    }
+}
+
+impl Adapter for KdeGlobalShortcuts {
+    fn listen(&self, callback: ActionHandler) -> Result<ShortcutListener, PlatformError> {
+        bus_listener(&self.connection, None, callback)
+    }
+}
+
+fn lock_error() -> PlatformError {
+    PlatformError::Unavailable("快捷键状态锁已损坏".into())
+}
+
+fn bus_listener(
+    connection: &Connection,
+    session: Option<OwnedObjectPath>,
+    on_action: ActionHandler,
+) -> Result<ShortcutListener, PlatformError> {
+    let (service, interface, member) = if session.is_some() {
+        (PORTAL, GLOBAL_SHORTCUTS, "Activated")
+    } else {
+        (
+            "org.kde.kglobalaccel",
+            "org.kde.kglobalaccel.Component",
+            "globalShortcutPressed",
+        )
+    };
+    // Finish AddMatch before reporting Registered. Watch owner changes even
+    // when the session bus itself remains connected.
+    let mut messages = zbus::block_on(async {
+        let mut streams = futures_util::stream::SelectAll::new();
+        let subscribe =
+            |rule| MessageStream::for_match_rule(rule, connection, NonZeroUsize::new(64));
+        streams.push(
+            subscribe(
+                MatchRule::builder()
+                    .msg_type(Type::Signal)
+                    .sender(service)
+                    .interface(interface)
+                    .member(member)
+                    .build()?,
+            )
+            .await?,
+        );
+        streams.push(
+            subscribe(
+                MatchRule::builder()
+                    .msg_type(Type::Signal)
+                    .sender("org.freedesktop.DBus")
+                    .interface("org.freedesktop.DBus")
+                    .member("NameOwnerChanged")
+                    .build()?,
+            )
+            .await?,
+        );
+        if session.is_some() {
+            streams.push(
+                subscribe(
+                    MatchRule::builder()
                         .msg_type(Type::Signal)
                         .sender(PORTAL)
-                        .interface(GLOBAL_SHORTCUTS)
-                        .member("Activated")
-                        .build()?;
-                    let mut messages = MessageStream::for_match_rule(
-                        rule,
-                        &connection,
-                        Some(NonZeroUsize::new(64).expect("non-zero queue")),
-                    )
-                    .await?;
+                        .interface(SESSION)
+                        .member("Closed")
+                        .build()?,
+                )
+                .await?,
+            );
+        }
+        Ok::<_, zbus::Error>(streams)
+    })
+    .map_err(|e| PlatformError::Unavailable(format!("{service} AddMatch: {e}")))?;
+    let (cancel, stopped) = futures_channel::oneshot::channel::<()>();
+    let worker = std::thread::Builder::new()
+        .name("nuxshot-bus-shortcuts".into())
+        .spawn(move || {
+            zbus::block_on(async move {
+                let listen = async {
                     while let Some(message) = messages.next().await {
-                        let Ok(message) = message else { continue };
+                        let message = message.map_err(|e| format!("{service} signal: {e}"))?;
+                        let header = message.header();
                         let body = message.body();
-                        let Ok((active, action, _timestamp, _options)) = body.deserialize::<(
-                            OwnedObjectPath,
-                            &str,
-                            u64,
-                            HashMap<String, OwnedVariant>,
-                        )>(
-                        ) else {
-                            continue;
-                        };
-                        if active == session
-                            && let Some(action) = ShortcutAction::from_id(action)
-                        {
-                            on_action(action);
+                        match header.member().map(|name| name.as_str()) {
+                            Some("NameOwnerChanged") => {
+                                if let Ok((name, previous, _)) =
+                                    body.deserialize::<(&str, &str, &str)>()
+                                    && name == service
+                                    && !previous.is_empty()
+                                {
+                                    return Err(format!("{service} 服务退出或重启"));
+                                }
+                            }
+                            Some("Closed") => {
+                                if header.path().map(|p| p.as_str())
+                                    == session.as_ref().map(|p| p.as_str())
+                                {
+                                    return Err("Portal 快捷键会话已关闭".into());
+                                }
+                            }
+                            Some("Activated") => {
+                                let (active, id, _, _) =
+                                        body.deserialize::<(
+                                            OwnedObjectPath,
+                                            &str,
+                                            u64,
+                                            HashMap<String, OwnedVariant>,
+                                        )>()
+                                        .map_err(|e| format!("Portal Activated: {e}"))?;
+                                if Some(&active) == session.as_ref()
+                                    && let Some(action) = ShortcutAction::from_id(id)
+                                {
+                                    on_action(action);
+                                }
+                            }
+                            Some("globalShortcutPressed") => {
+                                let (component, id, _) =
+                                    body.deserialize::<(&str, &str, i64)>().map_err(|e| {
+                                        format!("KGlobalAccel globalShortcutPressed: {e}")
+                                    })?;
+                                if component == crate::shortcuts::COMPONENT
+                                    && let Some(action) = ShortcutAction::from_id(id)
+                                {
+                                    on_action(action);
+                                }
+                            }
+                            _ => {}
                         }
                     }
-                    Ok::<(), zbus::Error>(())
-                });
-                if let Err(error) = result {
-                    eprintln!("NuxShot: portal shortcut listener stopped: {error}");
+                    Err(format!("{service} 消息流结束"))
+                };
+                futures_util::pin_mut!(listen);
+                match futures_util::future::select(stopped, listen).await {
+                    futures_util::future::Either::Left(_) => Ok(()),
+                    futures_util::future::Either::Right((result, _)) => result,
                 }
             })
-            .map_err(|error| PlatformError::Unavailable(error.to_string()))
-    }
+        })
+        .map_err(|e| PlatformError::Unavailable(format!("{service} listener: {e}")))?;
+    Ok(ShortcutListener::new(worker, move || {
+        let _ = cancel.send(());
+    }))
 }
 
 impl ShortcutProvider for PortalGlobalShortcuts {
@@ -264,15 +380,13 @@ impl ShortcutProvider for PortalGlobalShortcuts {
     }
 
     fn register(&self, bindings: &[ShortcutBinding]) -> Result<(), PlatformError> {
-        if let Some(previous) = self
-            .session
-            .lock()
-            .map_err(|_| PlatformError::Unavailable("快捷键会话锁已损坏".into()))?
-            .take()
-        {
-            let _ = self.close_path(&previous);
-        }
-        let token = format!("nuxshot_{}", std::process::id());
+        self.unregister()?;
+        static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let token = format!(
+            "nuxshot_{}_{}",
+            std::process::id(),
+            SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let options = HashMap::from([
             (
                 "handle_token".to_owned(),
@@ -290,6 +404,7 @@ impl ShortcutProvider for PortalGlobalShortcuts {
             &(options,),
             "portal shortcut CreateSession",
         )?)?;
+        *self.session.lock().map_err(|_| lock_error())? = Some(session.clone());
         let shortcuts = bindings
             .iter()
             .filter(|binding| !binding.accelerator.is_empty())
@@ -315,10 +430,6 @@ impl ShortcutProvider for PortalGlobalShortcuts {
             &(&session, &shortcuts, "", request_options),
             "portal shortcut BindShortcuts",
         )?;
-        *self
-            .session
-            .lock()
-            .map_err(|_| PlatformError::Unavailable("快捷键会话锁已损坏".into()))? = Some(session);
         Ok(())
     }
 
@@ -335,117 +446,125 @@ impl ShortcutProvider for PortalGlobalShortcuts {
     }
 }
 
-pub enum LinuxShortcuts {
-    Kde(KdeGlobalShortcuts),
-    Portal {
-        portal: PortalGlobalShortcuts,
-        kde: KdeGlobalShortcuts,
-        active: Mutex<ShortcutBackend>,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ShortcutBackend {
-    Portal,
-    Kde,
+pub struct LinuxShortcuts {
+    adapters: Vec<Arc<dyn Adapter>>,
+    detection_errors: Vec<String>,
+    active: Mutex<Option<ShortcutListener>>,
+    status: Mutex<(&'static str, Option<String>)>,
 }
 
 impl LinuxShortcuts {
     pub fn new(connection: Connection) -> Self {
-        let kde = KdeGlobalShortcuts::new(connection.clone());
-        match PortalGlobalShortcuts::connect(connection) {
-            Ok(portal) => Self::Portal {
-                portal,
-                kde,
-                active: Mutex::new(ShortcutBackend::Portal),
-            },
-            Err(_) => Self::Kde(kde),
+        let mut adapters: Vec<Arc<dyn Adapter>> = Vec::new();
+        let mut errors = Vec::new();
+        match PortalGlobalShortcuts::connect(connection.clone()) {
+            Ok(portal) => adapters.push(Arc::new(portal)),
+            Err(e) => errors.push(format!("Portal GlobalShortcuts 探测失败 {e}")),
+        }
+        if !std::path::Path::new("/.flatpak-info").exists() && std::env::var_os("SNAP").is_none() {
+            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                if super::linux_capture::detect_wayland_protocols().hotkeys {
+                    adapters.push(Arc::new(WaylandHotkeys::new()));
+                } else {
+                    errors.push("Wayland 未公布 xx_hotkey_manager_v1".into());
+                }
+            }
+            adapters.push(Arc::new(KdeGlobalShortcuts::new(connection)));
+        }
+        Self::from_adapters(adapters, errors)
+    }
+
+    fn from_adapters(adapters: Vec<Arc<dyn Adapter>>, detection_errors: Vec<String>) -> Self {
+        let detected = adapters.first().map_or("unavailable", |a| a.id());
+        Self {
+            adapters,
+            detection_errors,
+            active: Mutex::new(None),
+            status: Mutex::new((detected, None)),
         }
     }
 
-    pub fn start_listener(
+    /// The listener owns the registration. Failed attempts release the old
+    /// session before the next adapter is allowed to bind the same keys.
+    pub fn listen(
         &self,
-        on_action: impl FnMut(ShortcutAction) + Send + 'static,
-    ) -> Result<std::thread::JoinHandle<()>, PlatformError> {
-        match self {
-            Self::Kde(provider) => {
-                crate::shortcuts::start_listener(provider.connection.clone(), on_action)
-                    .map_err(|error| PlatformError::Unavailable(error.to_string()))
-            }
-            Self::Portal {
-                portal,
-                kde,
-                active,
-            } => match *active
-                .lock()
-                .map_err(|_| PlatformError::Unavailable("快捷键后端状态锁已损坏".into()))?
-            {
-                ShortcutBackend::Portal => portal.start_listener(on_action),
-                ShortcutBackend::Kde => {
-                    crate::shortcuts::start_listener(kde.connection.clone(), on_action)
-                        .map_err(|error| PlatformError::Unavailable(error.to_string()))
+        bindings: &[ShortcutBinding],
+        callback: impl Fn(ShortcutAction) + Send + Sync + 'static,
+    ) -> Result<ShortcutListener, PlatformError> {
+        let callback: ActionHandler = Arc::new(callback);
+        let mut errors = self.detection_errors.clone();
+        let mut status = self.status.lock().map_err(|_| lock_error())?;
+        status.0 = "unavailable";
+        status.1 = None;
+        for adapter in &self.adapters {
+            let result = adapter
+                .register(bindings)
+                .map_err(|e| ("register", e))
+                .and_then(|_| {
+                    adapter
+                        .listen(callback.clone())
+                        .map_err(|e| ("listener", e))
+                });
+            match result {
+                Ok(mut listener) => {
+                    let adapter = Arc::clone(adapter);
+                    status.0 = adapter.id();
+                    listener.on_release(move || {
+                        if let Err(e) = adapter.unregister() {
+                            eprintln!("NuxShot: {} unregister: {e}", adapter.id());
+                        }
+                    });
+                    if !errors.is_empty() {
+                        let warning = format!("{}。已使用 {}", errors.join("。"), status.0);
+                        eprintln!("NuxShot: {warning}");
+                        status.1 = Some(warning);
+                    }
+                    return Ok(listener);
                 }
-            },
+                Err((stage, e)) => {
+                    errors.push(format!("{} {stage} 失败 {e}", adapter.id()));
+                    if let Err(close) = adapter.unregister() {
+                        errors.push(format!("{} unregister 失败 {close}", adapter.id()));
+                    }
+                    if matches!(
+                        e,
+                        PlatformError::UserCancelled | PlatformError::PermissionDenied(_)
+                    ) {
+                        break;
+                    }
+                }
+            }
         }
+        let detail = format!(
+            "{}。请检查 nuxshot diagnose 和桌面快捷键权限或冲突",
+            errors.join("。")
+        );
+        status.1 = Some(detail.clone());
+        Err(PlatformError::Unavailable(detail))
+    }
+
+    pub fn listener_diagnostic(&self) -> Option<String> {
+        self.status.lock().ok()?.1.clone()
     }
 }
 
 impl ShortcutProvider for LinuxShortcuts {
     fn id(&self) -> &'static str {
-        match self {
-            Self::Kde(provider) => provider.id(),
-            Self::Portal { active, .. } => match active.lock() {
-                Ok(backend) => match *backend {
-                    ShortcutBackend::Portal => "linux-portal-global-shortcuts",
-                    ShortcutBackend::Kde => "linux-kglobalaccel",
-                },
-                Err(_) => "linux-shortcuts-state-error",
-            },
-        }
+        self.status.lock().map(|s| s.0).unwrap_or("unavailable")
     }
-
     fn detected_backend(&self) -> &'static str {
-        match self {
-            Self::Kde(provider) => provider.id(),
-            Self::Portal { .. } => "linux-portal-global-shortcuts",
-        }
+        self.adapters.first().map_or("unavailable", |a| a.id())
     }
-
     fn register(&self, bindings: &[ShortcutBinding]) -> Result<(), PlatformError> {
-        match self {
-            Self::Kde(provider) => provider.register(bindings),
-            Self::Portal {
-                portal,
-                kde,
-                active,
-            } => match portal.register(bindings) {
-                Ok(()) => {
-                    *active.lock().map_err(|_| {
-                        PlatformError::Unavailable("快捷键后端状态锁已损坏".into())
-                    })? = ShortcutBackend::Portal;
-                    Ok(())
-                }
-                Err(portal_error) => {
-                    let _ = portal.unregister();
-                    match kde.register(bindings) {
-                        Ok(()) => {
-                            *active.lock().map_err(|_| {
-                                PlatformError::Unavailable("快捷键后端状态锁已损坏".into())
-                            })? = ShortcutBackend::Kde;
-                            eprintln!(
-                                "NuxShot: Portal GlobalShortcuts 不可用，已回退 KDE KGlobalAccel: {portal_error}"
-                            );
-                            Ok(())
-                        }
-                        Err(kde_error) => Err(PlatformError::Unavailable(format!(
-                            "Portal GlobalShortcuts 失败: {portal_error}; KDE KGlobalAccel 失败: {kde_error}"
-                        ))),
-                    }
-                }
-            },
+        let mut active = self.active.lock().map_err(|_| lock_error())?;
+        drop(active.take());
+        if bindings.iter().any(|b| !b.accelerator.trim().is_empty()) {
+            *active = Some(self.listen(bindings, |_| {})?);
+        } else {
+            *self.status.lock().map_err(|_| lock_error())? = ("disabled", None);
         }
+        Ok(())
     }
-
     fn register_with_status(
         &self,
         bindings: &[ShortcutBinding],
@@ -454,25 +573,16 @@ impl ShortcutProvider for LinuxShortcuts {
         Ok(ShortcutRegistration::new(
             self.detected_backend(),
             self.id(),
-            bindings.len(),
+            bindings
+                .iter()
+                .filter(|b| !b.accelerator.trim().is_empty())
+                .count(),
         ))
     }
-
     fn unregister(&self) -> Result<(), PlatformError> {
-        match self {
-            Self::Kde(provider) => provider.unregister(),
-            Self::Portal {
-                portal,
-                kde,
-                active,
-            } => match *active
-                .lock()
-                .map_err(|_| PlatformError::Unavailable("快捷键后端状态锁已损坏".into()))?
-            {
-                ShortcutBackend::Portal => portal.unregister(),
-                ShortcutBackend::Kde => kde.unregister(),
-            },
-        }
+        drop(self.active.lock().map_err(|_| lock_error())?.take());
+        *self.status.lock().map_err(|_| lock_error())? = (self.detected_backend(), None);
+        Ok(())
     }
 }
 

@@ -14,8 +14,10 @@ services through explicit providers:
 - `src/capture.rs` contains shared Linux monitor geometry plus isolated
   compositor enhancement helpers; `src/platform/linux_capture.rs` owns the
   X11 and Wayland capture provider routing.
-- `src/shortcuts.rs` owns the KDE `KGlobalAccel` fallback while
-  `src/platform/linux_shortcuts.rs` owns the portal GlobalShortcuts path.
+- `src/shortcuts.rs` owns the KDE `KGlobalAccel` adapter while
+  `src/platform/linux_shortcuts.rs` owns the Portal GlobalShortcuts and native
+  Wayland shortcut adapters. The host keeps detected backend, registered
+  backend, listener health, and fallback diagnostics separate.
 - `src/tray.rs`, `src/icons.rs`, `src/native.rs`, `src/settings.rs`, and
   `src/window.rs` depend on Linux GTK bindings and/or the Linux NSH runtime.
 - `build.rs` unconditionally links Linux shared libraries.

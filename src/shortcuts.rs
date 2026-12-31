@@ -2,11 +2,7 @@
 use crate::platform::core::ShortcutBinding;
 use crate::preferences::Preferences;
 use anyhow::{Context, Result, anyhow, bail};
-#[cfg(target_os = "linux")]
-use futures_util::StreamExt;
 use nsh_core::keymap::{Key, Keystroke};
-#[cfg(target_os = "linux")]
-use std::num::NonZeroUsize;
 use std::{
     env, fs,
     io::Write,
@@ -14,9 +10,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 #[cfg(target_os = "linux")]
-use zbus::message::Type;
-#[cfg(target_os = "linux")]
-use zbus::{Connection, MatchRule, MessageStream, Proxy};
+use zbus::{Connection, Proxy};
 
 #[cfg(target_os = "linux")]
 pub const COMPONENT: &str = "nuxshot";
@@ -26,7 +20,7 @@ const SERVICE: &str = "org.kde.kglobalaccel";
 const OBJECT: &str = "/kglobalaccel";
 #[cfg(target_os = "linux")]
 const INTERFACE: &str = "org.kde.KGlobalAccel";
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 const COMPONENT_INTERFACE: &str = "org.kde.kglobalaccel.Component";
 const SHIFT_MODIFIER: u32 = 0x0200_0000;
 const CTRL_MODIFIER: u32 = 0x0400_0000;
@@ -409,50 +403,6 @@ pub fn apply_bindings(connection: &Connection, bindings: &[ShortcutBinding]) -> 
 const PRESENT: u32 = 2;
 #[cfg(target_os = "linux")]
 const NO_AUTOLOAD: u32 = 4;
-
-/// Listens for KGlobalAccel activation signals in a background thread.
-#[cfg(target_os = "linux")]
-pub fn start_listener(
-    connection: Connection,
-    mut on_action: impl FnMut(ShortcutAction) + Send + 'static,
-) -> Result<std::thread::JoinHandle<()>> {
-    let rule = MatchRule::builder()
-        .msg_type(Type::Signal)
-        .sender(SERVICE)
-        .interface(COMPONENT_INTERFACE)
-        .member("globalShortcutPressed")
-        .build()
-        .context("无法构建 KDE 快捷键信号过滤器")?;
-    std::thread::Builder::new()
-        .name("nuxshot-shortcuts".into())
-        .spawn(move || {
-            let result = zbus::block_on(async move {
-                let mut messages = MessageStream::for_match_rule(
-                    rule,
-                    &connection,
-                    Some(NonZeroUsize::new(64).expect("non-zero queue")),
-                )
-                .await?;
-                while let Some(message) = messages.next().await {
-                    let Ok(message) = message else { continue };
-                    let body = message.body();
-                    let Ok((component, action, _)) = body.deserialize::<(&str, &str, i64)>() else {
-                        continue;
-                    };
-                    if component == COMPONENT
-                        && let Some(action) = ShortcutAction::from_id(action)
-                    {
-                        on_action(action);
-                    }
-                }
-                Ok::<(), zbus::Error>(())
-            });
-            if let Err(error) = result {
-                eprintln!("NuxShot: KDE shortcut listener stopped: {error}");
-            }
-        })
-        .context("无法启动快捷键监听线程")
-}
 
 #[cfg(test)]
 mod tests {

@@ -25,9 +25,9 @@ scripts/benchmark-capture.sh --compositor niri --provider nuxshot --frames 60
 
 `pipewire` 运行 `nuxshot screencast-benchmark`，在一个 Portal ScreenCast session 中重复采样，并输出 `frames_captured`、`buffers_dequeued`、`bytes_copied`、P50、P95 和峰值 RSS。`grim` 记录 PNG 返回路径的耗时和压缩字节数。`nuxshot` 记录业务 provider 路由的端到端耗时。
 
-每个采样都有硬超时。超时会先回收该采样的进程组，再以 `BLOCKED` 结果结束 profile，避免性能任务无限等待。
+每个采样都有单帧超时，整个 benchmark 还有独立总超时。超时会先回收该采样的进程组，打印保存的 Portal、PipeWire 和 compositor 日志，再以 `BLOCKED` 结果结束 profile，避免性能任务无限等待且丢失阶段诊断。可以用 `--hard-timeout-ms` 调整总时限。
 
-PipeWire raw-frame conversion 使用共享 RGBA buffer pool。性能报告中的 `bytes_copied` 仍然表示从源平面到最终 RGBA 帧的实际复制字节数，不能把 allocation reuse 当作零复制。`allocations` 和 RSS 需要由 runner 的 allocator/RSS 采样补充，避免只依据应用内部计数推断性能门槛。
+PipeWire raw-frame conversion 使用共享 RGBA buffer pool。混合 DPI 合成使用整数 nearest-neighbor 索引，避免在每个输出像素上执行浮点坐标换算。性能报告中的 `bytes_copied` 仍然表示从源平面到最终 RGBA 帧的实际复制字节数，不能把 allocation reuse 当作零复制。`allocations` 和 RSS 需要由 runner 的 allocator/RSS 采样补充，避免只依据应用内部计数推断性能门槛。
 
 当前代码级验收还包括 `PixelBuffer` drop 后自动归还 allocation 的单元测试，以及持续 PipeWire stream 使用共享 pool 的编译验证。它们属于 `contract-verified`，不替代真实 Portal ScreenCast 长截图的 P50/P95 和 RSS 证据。
 
