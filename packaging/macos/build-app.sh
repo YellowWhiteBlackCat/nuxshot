@@ -14,6 +14,7 @@ export NUXSHOT_TARGET="$target"
 bash scripts/cargo.sh build --release --locked --target "$target"
 binary="${CARGO_TARGET_DIR:-$PWD/target}/$target/release/nuxshot"
 [[ -x "$binary" ]] || { echo "Missing macOS binary: $binary" >&2; exit 1; }
+lipo -verify_arch "$arch" "$binary"
 [[ "$("$binary" --version)" == "NuxShot $version" ]] || {
     echo 'Compiled macOS binary failed its version check' >&2
     exit 1
@@ -32,8 +33,8 @@ if path.exists():
 path.parent.mkdir(parents=True, exist_ok=True)
 PY
 install -d "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-install -Dm755 "$binary" "$bundle/Contents/MacOS/nuxshot"
-install -Dm644 LICENSE "$bundle/Contents/Resources/LICENSE"
+install -m755 "$binary" "$bundle/Contents/MacOS/nuxshot"
+install -m644 LICENSE "$bundle/Contents/Resources/LICENSE"
 bash scripts/cargo.sh metadata --offline --locked --format-version 1 \
     --filter-platform "$target" | python3 scripts/licenses.py > \
     "$bundle/Contents/Resources/THIRD-PARTY-LICENSES.txt"
@@ -44,6 +45,7 @@ if [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
         --sign "$APPLE_SIGN_IDENTITY" "$bundle"
 fi
 archive="$PWD/dist/NuxShot-$version-macos-$arch.zip"
+plutil -lint "$bundle/Contents/Info.plist"
 ditto -c -k --sequesterRsrc --keepParent "$bundle" "$archive" >/dev/null
 if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$archive" | sed "s#  .*#  $(basename "$archive")#" > "$archive.sha256"

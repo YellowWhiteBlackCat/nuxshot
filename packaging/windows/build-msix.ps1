@@ -104,10 +104,14 @@ try {
     <Description>NuxShot screenshot and annotation tool</Description>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
   <Resources><Resource Language="zh-CN" /></Resources>
   <Applications>
     <Application Id="NuxShot" Executable="nuxshot.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements AppListEntry="none" DisplayName="NuxShot" Description="Screenshot and annotation tool"
+      <uap:VisualElements DisplayName="NuxShot" Description="Screenshot and annotation tool"
+                          BackgroundColor="#202020"
                           Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
     </Application>
   </Applications>

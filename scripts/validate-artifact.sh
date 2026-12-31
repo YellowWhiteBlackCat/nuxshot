@@ -2,19 +2,16 @@
 set -euo pipefail
 artifact="${1:?usage: validate-artifact.sh FILE}"
 [[ -f "$artifact" ]] || { echo "制品不存在：$artifact" >&2; exit 1; }
+trap 'echo "制品校验失败 $artifact (line $LINENO, $BASH_COMMAND)" >&2' ERR
+read -r expected member < "$artifact.sha256"
+member="${member%$'\r'}"
+[[ "$member" == "$(basename "$artifact")" ]]
 if command -v sha256sum >/dev/null 2>&1; then
-    (cd "$(dirname "$artifact")" && sha256sum -c "$(basename "$artifact").sha256")
-elif command -v shasum >/dev/null 2>&1; then
-    expected="$(awk '{print $1}' "$artifact.sha256")"
-    actual="$(shasum -a 256 "$artifact" | awk '{print $1}')"
-    [[ "$expected" == "$actual" ]] || {
-        echo "SHA-256 校验失败：$artifact" >&2
-        exit 1
-    }
+    actual="$(sha256sum "$artifact")"
 else
-    echo '需要 sha256sum 或 shasum 进行制品校验' >&2
-    exit 1
+    actual="$(shasum -a 256 "$artifact")"
 fi
+[[ "$expected" == "${actual%% *}" ]]
 case "$artifact" in
     *.deb)
         dpkg-deb --info "$artifact" >/dev/null
@@ -41,16 +38,25 @@ case "$artifact" in
         grep -q '^pkgname = nuxshot$' <<<"$pkginfo"
         buildinfo="$(bsdtar -xOf "$artifact" .BUILDINFO)"
         grep -q '^pkgname = nuxshot$' <<<"$buildinfo"
-        bsdtar -xOf "$artifact" .MTREE | gzip -t
+        (
+            mtree_tmp="$(mktemp)"
+            trap 'rm -f -- "$mtree_tmp"' EXIT
+            bsdtar -xOf "$artifact" .MTREE >"$mtree_tmp"
+            gzip -dc "$mtree_tmp" | grep -E '^\./usr/bin/nuxshot[[:space:]]' >/dev/null
+        )
         ;;
-    *.msix)
-        command -v makeappx.exe >/dev/null 2>&1 || command -v makeappx >/dev/null 2>&1 || true
-        ;;
-    *.zip)
+    *.msix|*.zip)
         unzip -t "$artifact" >/dev/null
-        ;;
-    *.app.zip)
-        unzip -t "$artifact" >/dev/null
+        contents="$(unzip -Z1 "$artifact")"
+        grep -Eq '(^|/)THIRD-PARTY-LICENSES.txt$' <<<"$contents"
+        case "$artifact" in
+            *.msix) grep -Fxq 'AppxManifest.xml' <<<"$contents"
+                    grep -Fxq 'nuxshot.exe' <<<"$contents" ;;
+            *-portable.zip) grep -Fxq 'nuxshot.exe' <<<"$contents" ;;
+            *-macos-*.zip) grep -Eq '\.app/Contents/MacOS/nuxshot$' <<<"$contents"
+                            grep -Eq '\.app/Contents/Info.plist$' <<<"$contents" ;;
+            *) exit 2 ;;
+        esac
         ;;
     *)
         echo "未识别制品类型：$artifact" >&2

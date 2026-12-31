@@ -263,10 +263,38 @@ jobs:
             dist/*.zip.sha256
           if-no-files-found: error
 
+  verify-assets:
+    name: Verify all 15 release artifacts
+    needs: [isolated-wayland, linux-packages, windows-build, macos-build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '{linux,macos,windows}-*'
+          path: release-assets
+      - name: Check completeness, names, contents and hashes
+        run: |
+          set -euo pipefail
+          mkdir release
+          while IFS= read -r -d '' asset; do
+            [[ ! -e "release/$(basename "$asset")" ]] || { echo "Duplicate $asset"; exit 1; }
+            cp "$asset" release/
+          done < <(find release-assets -type f -print0)
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then [[ "$GITHUB_REF_NAME" == "v$version" ]]; fi
+          bash scripts/validate-release-assets.sh release "$version"
+          for file in release/*.msix release/*.zip; do bash scripts/validate-artifact.sh "$file"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-release
+          path: release/*
+          if-no-files-found: error
+
   release:
     name: Publish GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux-packages, windows-build, macos-build]
+    needs: verify-assets
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -274,12 +302,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          path: release-assets
-      - name: Flatten artifacts
-        run: |
-          mkdir -p release
-          find release-assets -type f -print -exec cp '{}' release/ \;
-          bash scripts/validate-release-assets.sh release "$GITHUB_REF_NAME"
+          name: verified-release
+          path: release
+      - run: bash scripts/validate-release-assets.sh release "$GITHUB_REF_NAME"
       - name: Create or update GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

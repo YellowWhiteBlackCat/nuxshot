@@ -10,6 +10,7 @@ from pathlib import Path
 import hashlib
 import os
 import sys
+import json
 
 root = Path(os.environ["ASSETS_DIR"])
 version = os.environ["VERSION"].removeprefix("v")
@@ -33,6 +34,16 @@ required = [
 ]
 
 missing = []
+inventory = []
+targets = {
+    "linux-x86_64": "x86_64-unknown-linux-gnu",
+    "linux-arm64": "aarch64-unknown-linux-gnu",
+    "macos-x86_64": "x86_64-apple-darwin",
+    "macos-arm64": "aarch64-apple-darwin",
+    "windows-x64": "x86_64-pc-windows-msvc",
+    "windows-arm64": "aarch64-pc-windows-msvc",
+}
+
 for name in required:
     path = root / name
     if not path.is_file() or path.stat().st_size == 0:
@@ -43,13 +54,22 @@ for name in required:
         missing.append(f"{name}.sha256")
         continue
     fields = checksum.read_text(encoding="utf-8").split()
-    if len(fields) < 2 or fields[0].lower() != hashlib.sha256(path.read_bytes()).hexdigest():
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if len(fields) != 2 or fields[1] != name or fields[0].lower() != digest:
         missing.append(f"{name}.sha256 (checksum mismatch)")
+
+    platform = next(key for key in targets if f"-{key}" in name)
+    inventory.append(dict(name=name, target=targets[platform], arch=platform.split("-")[1],
+                          version=version, sha256=digest, bytes=path.stat().st_size,
+                          commit=os.environ.get("GITHUB_SHA"), licenses="THIRD-PARTY-LICENSES.txt"))
 
 if missing:
     for item in missing:
         print(f"RELEASE_ASSET_MISSING {item}", file=sys.stderr)
     raise SystemExit(1)
 
+if os.environ.get("GITHUB_SHA"):
+    (root / "release-manifest.json").write_text(json.dumps(inventory, indent=2) + "\n")
 print(f"PASS release assets version={version} count={len(required)}")
 PY

@@ -3,14 +3,12 @@ set -Eeuo pipefail
 
 # Run NuxShot inside a private Wayland compositor stack.
 #
-# Each profile gets a private runtime directory and Wayland socket. Weston is
-# used as an outer compositor for niri because niri needs a Wayland parent in
-# this build. Hyprland, sway and labwc are attempted directly with their own
-# headless backends. No profile uses the host compositor as the test target.
+# Each profile owns its bus, runtime and sockets. niri runs on headless
+# Weston. Hyprland uses a virtual KWin parent when available so it can
+# negotiate DMA-BUF without acquiring the host seat.
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p /tmp/opencode
-original_args=("$@")
 
 usage() {
     cat <<'USAGE'
@@ -177,20 +175,24 @@ if [[ "$compositor" == all ]]; then
     root_cleanup() {
         remove_tree "$work"
     }
-    trap root_cleanup EXIT INT TERM
+    trap root_cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     if [[ "$scenario" == diagnose || "$scenario" == capture || "$scenario" == screencast || "$scenario" == all || ("$scenario" == benchmark && "$benchmark_provider" != grim) ]] && [[ -z "$binary" ]]; then
         build_dir="$work/cargo-target"
         CARGO_TARGET_DIR="$build_dir" bash "$root/scripts/cargo.sh" build --locked --quiet
         binary="$build_dir/debug/nuxshot"
-    elif [[ "$binary" != /* ]]; then
+    elif [[ -n "$binary" && "$binary" != /* ]]; then
         binary="$root/$binary"
     fi
-    [[ -x "$binary" ]] || {
+    [[ -z "$binary" || ( -f "$binary" && -x "$binary" ) ]] || {
         echo "找不到可执行二进制：$binary" >&2
         exit 1
     }
 
+    binary_args=()
+    if [[ -n "$binary" ]]; then binary_args=(--binary "$binary"); fi
     profiles=(weston hyprland niri sway labwc)
     hyprland_args=()
     if [[ -n "$hyprland_library_dir" ]]; then
@@ -209,9 +211,8 @@ if [[ "$compositor" == all ]]; then
         ran=$((ran + 1))
         printf '\n===== isolated compositor %s =====\n' "$profile"
         set +e
-        dbus-run-session -- env NUXSHOT_ISOLATED_BUS=1 \
-            "$0" --compositor "$profile" --scenario "$scenario" \
-            --binary "$binary" --width "$width" --height "$height" \
+        "$0" --compositor "$profile" --scenario "$scenario" \
+            "${binary_args[@]}" --width "$width" --height "$height" \
             --benchmark-provider "$benchmark_provider" --benchmark-frames "$benchmark_frames" \
             --benchmark-interval-ms "$benchmark_interval_ms" --benchmark-timeout-ms "$benchmark_timeout_ms" \
             "${hyprland_args[@]}" \
@@ -232,10 +233,6 @@ if [[ "$compositor" == all ]]; then
     exit 0
 fi
 
-if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
-    exec dbus-run-session -- env NUXSHOT_ISOLATED_BUS=1 "$0" "${original_args[@]}"
-fi
-
 work="$(mktemp -d /tmp/opencode/nuxshot-isolated-${compositor}.XXXXXX)"
 # Hyprland appends a commit and timestamp to its IPC socket path. Keep the
 # private runtime directory short enough for AF_UNIX's 108-byte path limit.
@@ -252,41 +249,34 @@ mock_bus_pid=""
 child_compositor_pid=""
 stop_process() {
     local pid="$1"
-    [[ -n "$pid" ]] || return 0
-    if ! kill -0 "$pid" 2>/dev/null; then
-        wait "$pid" 2>/dev/null || true
-        return 0
-    fi
-    local pgid
-    pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
-    if [[ "$pgid" == "$pid" ]]; then
-        kill -TERM -- "-$pid" 2>/dev/null || true
-    else
-        kill -TERM "$pid" 2>/dev/null || true
-    fi
+    # All jobs are created by setsid. A group can outlive its leader.
+    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
     for _ in {1..50}; do
-        kill -0 "$pid" 2>/dev/null || break
-        sleep 0.1
+        kill -0 -- "-$pid" 2>/dev/null || break
+        sleep 0.05
     done
-    if kill -0 "$pid" 2>/dev/null; then
-        if [[ "$pgid" == "$pid" ]]; then
-            kill -KILL -- "-$pid" 2>/dev/null || true
-        else
-            kill -KILL "$pid" 2>/dev/null || true
-        fi
-    fi
+    kill -KILL -- "-$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
+    for _ in {1..20}; do
+        kill -0 -- "-$pid" 2>/dev/null || return 0
+        sleep 0.05
+    done
+    echo "未能回收隔离进程组 $pid" >&2
+    return 1
 }
 
 cleanup() {
-    local pid
+    local pid failed=0
     for ((pid=${#started_pids[@]} - 1; pid >= 0; pid--)); do
-        stop_process "${started_pids[$pid]}"
+        stop_process "${started_pids[$pid]}" || failed=1
     done
     remove_tree "$work"
     remove_tree "$runtime"
+    if ((failed)); then exit 1; fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 export HOME="$work/home"
 export XDG_CONFIG_HOME="$work/config"
@@ -298,7 +288,15 @@ export XDG_SESSION_TYPE=wayland
 export XDG_SESSION_DESKTOP="$compositor"
 export XDG_CURRENT_DESKTOP="$compositor"
 export NUXSHOT_ISOLATED_COMPOSITOR="$compositor"
-unset DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET HYPRLAND_INSTANCE_SIGNATURE NIRI_SOCKET SWAYSOCK I3SOCK
+unset DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE PIPEWIRE_SERVER PIPEWIRE_CORE PIPEWIRE_CONFIG_DIR
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus"
+export PIPEWIRE_RUNTIME_DIR="$runtime" PIPEWIRE_REMOTE=pipewire-0
+export PULSE_SERVER="unix:$runtime/pulse/native" XDG_CONFIG_DIRS=/etc/xdg
+export XDG_DATA_DIRS=/usr/local/share:/usr/share
+export LIBSEAT_BACKEND=seatd SEATD_SOCK="$runtime/no-seat"
+export NUXSHOT_ISOLATED_BUS=1
+ulimit -c 0
 export HYPRLAND_NO_SD_NOTIFY=1
 export HYPRLAND_NO_SD_VARS=1
 export HYPRLAND_NO_SD_TARGET=1
@@ -387,11 +385,9 @@ CONF
     start_process portal \
         env PIPEWIRE_RUNTIME_DIR="$runtime" PIPEWIRE_REMOTE=pipewire-0 \
         /usr/lib/xdg-desktop-portal -v
-    start_process portal-monitor \
-        dbus-monitor --session "type='signal',interface='org.freedesktop.portal.Request'"
     local portal_pid="$LAST_PID"
     for _ in {1..100}; do
-        if busctl --user list 2>/dev/null | grep -q '^org.freedesktop.portal.Desktop[[:space:]]'; then
+        if busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s org.freedesktop.portal.Desktop 2>/dev/null | grep -x 'b true' >/dev/null; then
             printf 'isolated desktop bus=real portal_backend=wlr pipewire=private\n'
             return 0
         fi
@@ -440,19 +436,30 @@ wait_for_child_socket() {
             while IFS= read -r detail_log; do
                 printf '%s\n' "--- $(basename "$detail_log") tail ---" >&2
                 tail -120 "$detail_log" >&2 || true
-            done < <(find "$work/runtime" "$work/cache" -type f \
+            done < <(find "$runtime" "$work/cache" -type f \
                 \( -name 'hyprland.log' -o -name 'hyprlandCrashReport*.txt' \) \
                 -print 2>/dev/null | sort)
             return 77
         fi
-        socket="$(find "$runtime" -maxdepth 1 -type s \
-            -name 'wayland-*' ! -name "$parent" ! -name "$parent.lock" \
-            -printf '%f\n' 2>/dev/null | sort | head -n1)"
-        if [[ -z "$socket" ]]; then
-            socket="$(find "$runtime" -maxdepth 1 -type s \
-                ! -name "$parent" ! -name "$parent.lock" \
-                -printf '%f\n' 2>/dev/null | sort | head -n1)"
-        fi
+        # A parent can publish multiple sockets. Check the actual server PID.
+        socket="$(python3 - "$runtime" "$pid" "$parent" <<'PYTHON'
+from pathlib import Path
+import socket, struct, sys
+for path in sorted(Path(sys.argv[1]).glob("wayland-*")):
+    if path.name == sys.argv[3] or not path.is_socket():
+        continue
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(0.2)
+        try:
+            client.connect(str(path))
+            peer = client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        except OSError:
+            continue
+        if struct.unpack("3i", peer)[0] == int(sys.argv[2]):
+            print(path.name)
+            break
+PYTHON
+)"
         if [[ -n "$socket" ]]; then
             printf '%s\n' "$socket"
             return 0
@@ -460,7 +467,8 @@ wait_for_child_socket() {
         sleep 0.05
     done
     echo '等待子合成器 Wayland socket 超时' >&2
-    return 1
+    tail -60 "$work/$compositor.log" >&2
+    return 77
 }
 
 start_weston() {
@@ -525,10 +533,19 @@ start_child_compositor() {
                 }
                 hyprland_env+=("LD_LIBRARY_PATH=$hyprland_library_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}")
             fi
+            if command_available kwin_wayland; then
+                start_process parent env QT_QPA_PLATFORM=offscreen kwin_wayland --virtual --no-lockscreen --width "$width" --height "$height" --socket "$parent_display"
+                wait_for_socket "$parent_display" || { tail -60 "$work/parent.log" >&2; return 77; }
+                parent_socket="$parent_display"
+                printf 'Hyprland private parent=kwin-virtual\n' >&2
+            else
+                start_weston || return 77
+                parent_socket="$parent_display"
+            fi
             start_process hyprland \
-                env -u WAYLAND_DISPLAY -u DISPLAY \
+                env -u DISPLAY WAYLAND_DISPLAY="$parent_display" \
                 "${hyprland_env[@]}" \
-                AQ_BACKENDS=headless AQ_RENDERER=pixman \
+                AQ_BACKENDS=wayland AQ_DRM_DEVICES="$runtime/no-kms" \
                 hyprland --config "$work/config/hypr/hyprland.conf"
             pid="$LAST_PID"
             ;;
@@ -646,6 +663,9 @@ print(f"png={path} size={width}x{height}")
 PY
 }
 
+# Only activate services after isolating their environment.
+start_process session-bus dbus-daemon --session --nofork --nopidfile --address="$DBUS_SESSION_BUS_ADDRESS"
+wait_for_socket bus
 case "$compositor" in
     weston)
         start_weston >/dev/null
@@ -678,11 +698,12 @@ if [[ "$compositor" == hyprland ]]; then
 fi
 
 if [[ "$scenario" == protocols || "$scenario" == all ]]; then
-    run_logged protocols wayland-info
+    run_logged protocols timeout 15 wayland-info || { assert_child_compositor_alive || exit $?; exit 1; }
     assert_child_compositor_alive || exit $?
 fi
 
 start_scene >/dev/null
+assert_child_compositor_alive || exit $?
 
 if [[ "$scenario" == diagnose || "$scenario" == all ]]; then
     [[ -n "$binary" ]] || {
@@ -722,8 +743,9 @@ if [[ "$scenario" == benchmark || "$scenario" == all ]]; then
         [[ "$binary" != /* ]] && binary="$root/$binary"
         [[ -x "$binary" ]] || { echo "找不到可执行二进制：$binary" >&2; exit 1; }
     fi
-    if [[ "$benchmark_provider" == pipewire && "$mock_desktop_bus" == 1 ]]; then
-        printf 'BLOCKED compositor=%s reason=desktop-bus-mock-cannot-measure-real-pipewire\n' "$compositor"
+    if [[ "$benchmark_provider" == pipewire && -z "$portal_backend_root" ]]; then
+        printf 'BLOCKED compositor=%s reason=private-pipewire-backend-required\n' "$compositor"
+        [[ "$scenario" == all ]] || exit 77
     else
     case "$benchmark_provider" in
         pipewire)
@@ -842,6 +864,14 @@ if [[ "$scenario" == capture || "$scenario" == all ]]; then
     validate_png "$work/nuxshot-full.png"
     run_logged grim grim -t png "$work/grim.png"
     validate_png "$work/grim.png"
+    python3 - "$work/nuxshot-full.png" "$work/grim.png" <<'PYTHON'
+import sys
+def dimensions(path):
+    with open(path, "rb") as f:
+        return f.read(24)[16:]
+if dimensions(sys.argv[1]) != dimensions(sys.argv[2]):
+    raise SystemExit("NuxShot and grim dimensions differ")
+PYTHON
 fi
 
 printf 'PASS isolated compositor=%s scenario=%s\n' "$compositor" "$scenario"

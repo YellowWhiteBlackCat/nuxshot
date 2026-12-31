@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+shopt -s inherit_errexit
 umask 022
 cd "$(dirname "$0")/.."
 source scripts/target-info.sh
@@ -59,6 +60,7 @@ rpm_arch="$(nuxshot_rpm_arch "$target")"
 archlinux_arch="$(nuxshot_archlinux_arch "$target")"
 package_arch="$(nuxshot_arch "$target")"
 mkdir -p "$output_dir"
+output_dir="$(cd "$output_dir" && pwd)"
 
 if [[ -z "$binary" ]]; then
     export NUXSHOT_TARGET="$target"
@@ -133,7 +135,7 @@ CONTROL
         deps="$(cd "$deb_work" && dpkg-shlibdeps -O debian/nuxshot/usr/bin/nuxshot 2>/dev/null \
             | sed -n 's/^shlibs:Depends=//p' || true)"
     fi
-    [[ -n "$deps" ]] || deps='libgtk-4-1, libgtk4-layer-shell0, libglib2.0-0, libcairo2'
+    [[ -n "$deps" ]] || deps='libgtk-4-1, libgtk4-layer-shell0, libglib2.0-0, libcairo2, libpipewire-0.3-0'
     local size
     size="$(du -sk "$stage/usr" | cut -f1)"
     mkdir -p "$stage/DEBIAN"
@@ -170,14 +172,14 @@ build_rpm() {
     install -Dm644 assets/icons/nuxshot.svg "$rpm_top/SOURCES/nuxshot.svg"
     install -Dm644 assets/icons/nuxshot-tray-dark.svg "$rpm_top/SOURCES/nuxshot-tray-dark.svg"
     install -Dm644 assets/icons/nuxshot-tray-light.svg "$rpm_top/SOURCES/nuxshot-tray-light.svg"
-    local requires='gtk4 gtk4-layer-shell glib2 cairo wl-clipboard xclip libnotify xdg-utils librsvg2'
+    local requires='gtk4 gtk4-layer-shell pipewire-libs glib2 cairo wl-clipboard xclip libnotify xdg-utils librsvg2'
     [[ "$profile" == niri ]] && requires="$requires grim xdg-desktop-portal xdg-desktop-portal-gnome"
     cat > "$rpm_top/SPECS/nuxshot.spec" <<SPEC
 Name: nuxshot
 Version: $version
 Release: 1%{?dist}
 Summary: Screenshot, annotation and pinning tool
-License: MIT
+License: LicenseRef-MITNC-1.1
 BuildArch: $rpm_arch
 Requires: $requires
 
@@ -209,7 +211,7 @@ SPEC
     rpmbuild --define "_topdir $rpm_top" --target "$rpm_arch" -bb "$rpm_top/SPECS/nuxshot.spec" >/dev/null
     local built
     built="$(find "$rpm_top/RPMS" -type f -name '*.rpm' -print -quit)"
-    [[ -n "$built" ]] || { echo 'rpmbuild 未生成 rpm' >&2; return 1; }
+    [[ -s "$built" ]] || { echo 'rpmbuild 未生成 rpm' >&2; return 1; }
     local output="$output_dir/NuxShot-$version-linux-$package_arch.rpm"
     mv "$built" "$output"
     printf '%s\n' "$output"
@@ -242,9 +244,9 @@ APPRUN
             --desktop-file "$appdir/usr/share/applications/nuxshot.desktop" \
             --icon-file "$appdir/usr/share/icons/hicolor/scalable/apps/nuxshot.svg" \
             "${deploy_args[@]}" >/dev/null
-        APPIMAGE_EXTRACT_AND_RUN=1 linuxdeploy --appdir "$appdir" --output appimage >/dev/null
+        (cd "$work" && APPIMAGE_EXTRACT_AND_RUN=1 linuxdeploy --appdir "$appdir" --output appimage >/dev/null)
         local generated
-        generated="$(find "$PWD" "$work" -maxdepth 2 -type f -name '*.AppImage' -print -quit)"
+        generated="$(find "$work" -maxdepth 1 -type f -name '*.AppImage' -print -quit)"
         [[ -n "$generated" ]] || { echo 'linuxdeploy 未生成 AppImage' >&2; return 1; }
         mv "$generated" "$output"
     elif command -v appimagetool >/dev/null 2>&1; then
@@ -266,7 +268,7 @@ build_arch() {
     install -Dm644 assets/icons/nuxshot.svg "$arch_dir/nuxshot.svg"
     install -Dm644 assets/icons/nuxshot-tray-dark.svg "$arch_dir/nuxshot-tray-dark.svg"
     install -Dm644 assets/icons/nuxshot-tray-light.svg "$arch_dir/nuxshot-tray-light.svg"
-    local depends="'gtk4' 'gtk4-layer-shell' 'wl-clipboard' 'xclip' 'libnotify' 'xdg-utils' 'librsvg'"
+    local depends="'gtk4' 'gtk4-layer-shell' 'libpipewire' 'wl-clipboard' 'xclip' 'libnotify' 'xdg-utils' 'librsvg'"
     [[ "$profile" == niri ]] && depends="$depends 'grim' 'xdg-desktop-portal' 'xdg-desktop-portal-gnome'"
     cat > "$arch_dir/PKGBUILD" <<PKGBUILD
 pkgname=nuxshot
@@ -274,7 +276,8 @@ pkgver=$version
 pkgrel=1
 pkgdesc='Screenshot, annotation and pinning tool'
 arch=('$archlinux_arch')
-license=('custom')
+license=('LicenseRef-MITNC-1.1')
+options=('!debug' '!strip')
 depends=($depends)
 source=('nuxshot' 'LICENSE' 'THIRD-PARTY-LICENSES.txt' 'nuxshot.desktop' 'nuxshot.svg' 'nuxshot-tray-dark.svg' 'nuxshot-tray-light.svg')
 sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
@@ -296,10 +299,9 @@ PKGBUILD
         auto) command -v makepkg >/dev/null 2>&1 && use_makepkg=1 || true ;;
     esac
     if (( use_makepkg )); then
-        (cd "$arch_dir" && makepkg --nodeps --force --clean --noconfirm >/dev/null)
-        local built
-        built="$(find "$arch_dir" -maxdepth 1 -type f -name '*.pkg.tar.*' -print -quit)"
-        [[ -n "$built" ]] || { echo 'makepkg 未生成 Arch 包' >&2; return 1; }
+        (cd "$arch_dir" && PKGDEST="$arch_dir" PKGEXT=.pkg.tar.zst makepkg --nodeps --force --clean --noconfirm >/dev/null)
+        local built="$arch_dir/nuxshot-$version-1-$archlinux_arch.pkg.tar.zst"
+        [[ -s "$built" ]] || { echo 'makepkg 未生成 Arch 包' >&2; return 1; }
         mv "$built" "$output"
     else
         build_arch_portable "$arch_dir" "$output"
@@ -352,9 +354,10 @@ builddate = $build_date
 packager = NuxShot Maintainers
 size = $package_size
 arch = $archlinux_arch
-license = custom
+license = LicenseRef-MITNC-1.1
 depend = gtk4
 depend = gtk4-layer-shell
+depend = libpipewire
 depend = wl-clipboard
 depend = xclip
 depend = libnotify
@@ -373,15 +376,11 @@ BUILDINFO
     cp "$metadata/.PKGINFO" "$archive_root/.PKGINFO"
     cp "$metadata/.BUILDINFO" "$archive_root/.BUILDINFO"
     cp -a "$package_root/." "$archive_root/"
-    if command -v bsdtar >/dev/null 2>&1; then
-        (cd "$archive_root" && bsdtar --format=mtree -cf - \
-            --options '!all,sha256' --exclude .MTREE . | gzip -n > "$metadata/.MTREE")
-    else
-        printf '# mtree unavailable in portable builder\n' > "$metadata/.MTREE"
-    fi
+    (cd "$archive_root" && bsdtar --format=mtree -cf - \
+        --options '!all,type,mode,size,sha256' . | gzip -n > "$metadata/.MTREE")
     cp "$metadata/.MTREE" "$archive_root/.MTREE"
     (cd "$archive_root" && find . -mindepth 1 -printf '%P\0' | \
-        tar --null --files-from=- --format=posix --numeric-owner --owner=0 --group=0 \
+        tar --no-recursion --null --files-from=- --format=posix --numeric-owner --owner=0 --group=0 \
         -cf - | zstd -q -T0 -19 -o "$output")
 }
 

@@ -81,3 +81,9 @@ CI 会使用 `scripts/validate-artifact.sh` 检查归档完整性、二进制路
 Run `scripts/detect-environment.sh` before local work. It reports the current host, desktop session, Rust targets, packaging tools and blockers. A blocker only moves the corresponding platform task into the environment queue. It does not block core contracts, host routing, provider supervisors, diagnostics, tests or documentation.
 
 The complete dependency and acceptance plan is in `docs/cross-platform-master-plan.md`. The active checklist is in `docs/todo.md`.
+
+## 发布前的整体验收
+
+分支 push、PR、手动运行和版本标签都执行 `verify-assets`。它只收集六个打包任务的输出，拒绝重名、空文件、错误版本、缺少校验文件、校验文件指向其他制品或摘要不匹配。通过后生成 `verified-release`，包含 15 个制品、配套 SHA-256 和 `release-manifest.json`。清单逐项记录目标、架构、版本、提交、字节数、摘要和许可证清单名。标签必须与 Cargo 版本一致，发布任务只接收复验通过的整包。
+
+Arch 原生构建只选择预期的主包，禁止随机取第一个调试包。portable 模式要求 bsdtar 生成真实 MTREE。两种模式都检查压缩清单中的可执行文件。macOS 校验 Mach-O 架构、plist 和归档目录，Windows 检查 PE machine、MSIX 清单和归档内容。编译和校验成功仍需另做安装、签名、公证与桌面验收。

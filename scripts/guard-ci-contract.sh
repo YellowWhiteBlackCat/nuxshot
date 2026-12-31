@@ -26,6 +26,9 @@ required_fragments = {
     "linux package job": "  linux-packages:\n",
     "windows build job": "  windows-build:\n",
     "macOS build job": "  macos-build:\n",
+    "aggregate verification job": "  verify-assets:\n",
+    "release requires verification": "needs: verify-assets",
+    "verified release bundle": "name: verified-release",
     "release job": "  release:\n",
     "Rust 1.101 toolchain": "dtolnay/rust-toolchain@1.101.0",
     "Rust edition 2024": 'edition = "2024"',
@@ -47,6 +50,7 @@ required_fragments = {
     "AppImage latest release": "releases/latest/download/linuxdeploy-${APPIMAGE_ARCH}.AppImage",
     "AppImage GTK plugin pinned source": "raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/${LINUXDEPLOY_GTK_REF}/linuxdeploy-plugin-gtk.sh",
     "Windows MSIX": "packaging/windows/build-msix.ps1",
+    "Windows MSIX target": '<TargetDeviceFamily Name="Windows.Desktop"',
     "Windows PE architecture validation": "Get-PortableExecutableMachine",
     "Windows ARM64 non-execution rule": "Skipping ARM64 executable launch",
     "Windows NSIS": "packaging/windows/build.ps1",
@@ -57,6 +61,11 @@ required_fragments = {
     "release write permission": "      contents: write",
 }
 
+import xml.etree.ElementTree as ET
+manifest = ET.fromstring(windows_script.split('<?xml', 1)[1].split('?>', 1)[1].split('</Package>', 1)[0] + '</Package>')
+visual = manifest.find('.//{*}VisualElements')
+if visual is None or not visual.get('BackgroundColor'):
+    raise SystemExit('MSIX requires VisualElements.BackgroundColor')
 sources = workflow + cargo + windows_script + platform + host + linux_packages
 missing = [label for label, fragment in required_fragments.items() if fragment not in sources]
 
@@ -88,15 +97,17 @@ if missing or missing_targets or missing_artifacts:
     raise SystemExit(1)
 
 required_isolated = (
-    'original_args=("$@")',
-    '"${original_args[@]}"',
+    'start_process session-bus dbus-daemon --session --nofork',
+    'DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus"',
+    'unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET',
+    'socket.SO_PEERCRED',
     "--portal-backend-root",
     'PIPEWIRE_REMOTE=pipewire-0',
     'xdg-desktop-portal-wlr',
 )
 if any(fragment not in isolated for fragment in required_isolated):
     print(
-        "CI_CONTRACT_MISSING isolated compositor argument preservation across D-Bus re-exec",
+        "CI_CONTRACT_MISSING private compositor, bus and PipeWire isolation",
         file=sys.stderr,
     )
     raise SystemExit(1)
