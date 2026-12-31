@@ -862,7 +862,6 @@ impl CaptureService {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn split_desktop_frame(
     frame: CapturedFrame,
     displays: &[DisplayInfo],
