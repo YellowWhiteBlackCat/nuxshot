@@ -30,7 +30,7 @@ scripts/build-linux-packages.sh \
 
 单独保留旧入口时可以使用 `scripts/deb.sh [default|niri]`。两个入口都会按目标三元组映射包架构，并生成 SHA-256 文件。
 
-Windows 使用 PowerShell 7.4、Windows SDK 和图标转换工具。
+Windows 使用 PowerShell 7.4、Windows SDK、图标转换工具和 NSIS。NSIS 脚本会主动解析当前 PATH、Chocolatey、`Program Files (x86)\\NSIS` 和 `Program Files\\NSIS` 中的 `makensis.exe`，避免安装步骤结束后 PowerShell 尚未刷新 PATH 导致 x64 安装器假失败。
 
 ```powershell
 ./packaging/windows/build-msix.ps1 -Target x86_64-pc-windows-msvc

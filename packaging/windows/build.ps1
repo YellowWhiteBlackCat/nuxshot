@@ -11,6 +11,28 @@ $PSNativeCommandUseErrorActionPreference = $true
 if ($Target -ne 'x86_64-pc-windows-msvc') { throw 'NSIS packaging currently targets x86_64. Use build-msix.ps1 for Windows ARM64.' }
 $target = $Target
 
+$makeNSISPath = $null
+$command = Get-Command $MakeNSIS -ErrorAction SilentlyContinue
+if ($command) {
+    $makeNSISPath = $command.Source
+}
+if (!$makeNSISPath) {
+    $candidates = @(
+        (Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'),
+        (Join-Path $env:ProgramFiles 'NSIS\makensis.exe')
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+    if ($env:ChocolateyInstall) {
+        $candidates += @(
+            (Join-Path $env:ChocolateyInstall 'bin\makensis.exe'),
+            (Join-Path $env:ChocolateyInstall 'lib\nsis\tools\makensis.exe')
+        ) | Where-Object { Test-Path -LiteralPath $_ }
+    }
+    $makeNSISPath = $candidates | Select-Object -First 1
+}
+if (!$makeNSISPath) {
+    throw "NSIS compiler '$MakeNSIS' was not found. Install NSIS or provide -MakeNSIS PATH."
+}
+
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 if (Test-Path $vswhere) {
     $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -45,7 +67,7 @@ try {
     cargo metadata --locked --offline --format-version 1 --filter-platform $target |
         & $Python -X utf8 scripts/licenses.py > "$stage\THIRD-PARTY-LICENSES.txt"
     $setup = Join-Path $dist "NuxShot-$version-windows-x64-setup.exe"
-    & $MakeNSIS /V2 "/DVERSION=$version" "/DSTAGE=$stage" "/DBINARY=$binary" "/DSETUP=$setup" "$PSScriptRoot\setup.nsi"
+    & $makeNSISPath /V2 "/DVERSION=$version" "/DSTAGE=$stage" "/DBINARY=$binary" "/DSETUP=$setup" "$PSScriptRoot\setup.nsi"
     Get-FileHash $setup -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $setup)" } |
         Set-Content -Encoding ascii "$setup.sha256"
     Get-Item -LiteralPath $setup

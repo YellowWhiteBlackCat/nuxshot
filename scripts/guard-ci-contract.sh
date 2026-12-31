@@ -8,7 +8,7 @@ set -Eeuo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 workflow="$root/.github/workflows/ci.yml"
 isolated="$root/scripts/run-isolated-compositor.sh"
-python3 - "$workflow" "$root/Cargo.toml" "$isolated" "$root/packaging/windows/build-msix.ps1" "$root/src/platform.rs" "$root/src/platform/host.rs" "$root/scripts/build-linux-packages.sh" "$root/scripts/benchmark-capture.sh" "$root/src/linux_main.rs" <<'PY'
+python3 - "$workflow" "$root/Cargo.toml" "$isolated" "$root/packaging/windows/build-msix.ps1" "$root/packaging/windows/build.ps1" "$root/src/platform.rs" "$root/src/platform/host.rs" "$root/scripts/build-linux-packages.sh" "$root/scripts/benchmark-capture.sh" "$root/src/linux_main.rs" <<'PY'
 from pathlib import Path
 import re
 import sys
@@ -17,11 +17,12 @@ workflow = Path(sys.argv[1]).read_text(encoding="utf-8")
 cargo = Path(sys.argv[2]).read_text(encoding="utf-8")
 isolated = Path(sys.argv[3]).read_text(encoding="utf-8")
 windows_script = Path(sys.argv[4]).read_text(encoding="utf-8")
-platform = Path(sys.argv[5]).read_text(encoding="utf-8")
-host = Path(sys.argv[6]).read_text(encoding="utf-8")
-linux_packages = Path(sys.argv[7]).read_text(encoding="utf-8")
-benchmark_script = Path(sys.argv[8]).read_text(encoding="utf-8")
-linux_main = Path(sys.argv[9]).read_text(encoding="utf-8")
+windows_nsis_script = Path(sys.argv[5]).read_text(encoding="utf-8")
+platform = Path(sys.argv[6]).read_text(encoding="utf-8")
+host = Path(sys.argv[7]).read_text(encoding="utf-8")
+linux_packages = Path(sys.argv[8]).read_text(encoding="utf-8")
+benchmark_script = Path(sys.argv[9]).read_text(encoding="utf-8")
+linux_main = Path(sys.argv[10]).read_text(encoding="utf-8")
 
 required_fragments = {
     "check job": "  check:\n",
@@ -56,6 +57,7 @@ required_fragments = {
     "Windows PE architecture validation": "Get-PortableExecutableMachine",
     "Windows ARM64 non-execution rule": "Skipping ARM64 executable launch",
     "Windows NSIS": "packaging/windows/build.ps1",
+    "Windows NSIS path resolution": "NSIS compiler '$MakeNSIS' was not found",
     "macOS app": "packaging/macos/build-app.sh",
     "release artifact download": "actions/download-artifact@v4",
     "release checkout": "actions/checkout@v4",
@@ -77,7 +79,7 @@ for icon in [manifest.findtext('.//{*}Logo'), visual.get("Square150x150Logo"), v
         raise SystemExit(f'MSIX asset has no export step {icon}')
 if 'lipo "$binary" -verify_arch "$arch"' not in (root / "packaging/macos/build-app.sh").read_text():
     raise SystemExit("macOS packaging must verify binary architecture")
-sources = workflow + cargo + windows_script + platform + host + linux_packages + benchmark_script + linux_main
+sources = workflow + cargo + windows_script + windows_nsis_script + platform + host + linux_packages + benchmark_script + linux_main
 missing = [label for label, fragment in required_fragments.items() if fragment not in sources]
 
 expected_targets = {
