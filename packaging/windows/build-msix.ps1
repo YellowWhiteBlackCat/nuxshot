@@ -75,18 +75,10 @@ try {
         Write-Host "Skipping ARM64 executable launch on x64 runner after PE architecture validation."
     }
 
-    $converter = Get-Command inkscape -ErrorAction SilentlyContinue
-    if ($converter) {
-        & $converter.Source assets/icons/nuxshot.svg --export-width=256 "--export-filename=$stage\Assets\StoreLogo.png"
-        & $converter.Source assets/icons/nuxshot.svg --export-width=150 "--export-filename=$stage\Assets\Square150x150Logo.png"
-        & $converter.Source assets/icons/nuxshot.svg --export-width=44 "--export-filename=$stage\Assets\Square44x44Logo.png"
-    } else {
-        $converter = Get-Command magick -ErrorAction SilentlyContinue
-        if (!$converter) { throw 'MSIX packaging requires Inkscape or ImageMagick.' }
-        & $converter.Source assets/icons/nuxshot.svg -background none -resize 256x256 "$stage\Assets\StoreLogo.png"
-        & $converter.Source assets/icons/nuxshot.svg -background none -resize 150x150 "$stage\Assets\Square150x150Logo.png"
-        & $converter.Source assets/icons/nuxshot.svg -background none -resize 44x44 "$stage\Assets\Square44x44Logo.png"
-    }
+    . "$PSScriptRoot\icon.ps1"
+    Export-NuxShotIcon "$stage\Assets\StoreLogo.png" 256
+    Export-NuxShotIcon "$stage\Assets\Square150x150Logo.png" 150
+    Export-NuxShotIcon "$stage\Assets\Square44x44Logo.png" 44
 
     Copy-Item LICENSE "$stage\LICENSE"
     cargo metadata --locked --offline --format-version 1 --filter-platform $Target |

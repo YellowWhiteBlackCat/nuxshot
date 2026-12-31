@@ -14,7 +14,7 @@ export NUXSHOT_TARGET="$target"
 bash scripts/cargo.sh build --release --locked --target "$target"
 binary="${CARGO_TARGET_DIR:-$PWD/target}/$target/release/nuxshot"
 [[ -x "$binary" ]] || { echo "Missing macOS binary: $binary" >&2; exit 1; }
-lipo -verify_arch "$arch" "$binary"
+lipo "$binary" -verify_arch "$arch"
 [[ "$("$binary" --version)" == "NuxShot $version" ]] || {
     echo 'Compiled macOS binary failed its version check' >&2
     exit 1

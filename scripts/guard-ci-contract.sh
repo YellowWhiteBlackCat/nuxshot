@@ -66,6 +66,12 @@ manifest = ET.fromstring(windows_script.split('<?xml', 1)[1].split('?>', 1)[1].s
 visual = manifest.find('.//{*}VisualElements')
 if visual is None or not visual.get('BackgroundColor'):
     raise SystemExit('MSIX requires VisualElements.BackgroundColor')
+root = Path(sys.argv[2]).parent
+for icon in [manifest.findtext('.//{*}Logo'), visual.get("Square150x150Logo"), visual.get("Square44x44Logo")]:
+    if not icon or icon not in windows_script.split('Copy-Item LICENSE',1)[0]:
+        raise SystemExit(f'MSIX asset has no export step {icon}')
+if 'lipo "$binary" -verify_arch "$arch"' not in (root / "packaging/macos/build-app.sh").read_text():
+    raise SystemExit("macOS packaging must verify binary architecture")
 sources = workflow + cargo + windows_script + platform + host + linux_packages
 missing = [label for label, fragment in required_fragments.items() if fragment not in sources]
 

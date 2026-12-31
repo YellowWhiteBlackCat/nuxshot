@@ -33,7 +33,8 @@ try {
     $compiler = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" |
         Sort-Object FullName -Descending | Select-Object -First 1
     if (!$compiler) { throw 'Install the Windows SDK resource compiler (rc.exe).' }
-    & $Inkscape assets/icons/nuxshot.svg --export-width=256 "--export-filename=$stage\nuxshot.png"
+    . "$PSScriptRoot\icon.ps1"
+    Export-NuxShotIcon "$stage\nuxshot.png" 256 $Inkscape
     magick "$stage\nuxshot.png" -define icon:auto-resize=256,128,64,48,32,24,16 $icon
     & $compiler.FullName /nologo /fo $resource /i $stage "$PSScriptRoot\nuxshot.rc"
     cargo rustc --release --locked --target $target --bin nuxshot -- -C "link-arg=$resource"
